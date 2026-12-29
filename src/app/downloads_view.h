@@ -478,6 +478,18 @@ private:
         QString title;
         double number = 0;
     };
+    // The last speed there was of something that goes on: said again while the next episode, or the
+    // same one from another server or after a pause, still has none of its own.
+    struct LastSpeed {
+        qint64 speed = 0;
+        std::chrono::milliseconds left{}; // of the time it may still be said without a new one
+        std::optional<std::chrono::steady_clock::time_point>
+            since; // of that time; stopped, none goes
+
+        [[nodiscard]] bool holds() const {
+            return speed > 0 && left > std::chrono::milliseconds::zero();
+        }
+    };
     // What was last seen of a task in line.
     struct Seen {
         downloads::TaskState state = downloads::TaskState::Queued;
@@ -518,6 +530,8 @@ private:
     [[nodiscard]] QString actionFor(const downloads::Task& task) const;
     void reorderNow();
     void taskChanged(qint64 id);
+    // Which speeds are said for now, and since when nothing new is known of the others that go on.
+    void hearSpeeds(const QList<downloads::Task>& tasks);
     [[nodiscard]] bool speedIsOld(const QList<downloads::Task>& tasks) const;
     void lookAtSpeed(const QList<downloads::Task>& tasks);
     const SeriesInfo& info(const QString& slug);
@@ -621,6 +635,9 @@ private:
     SpeedHistory speed_history_;
     SpeedReading shown_speed_;          // the last look: what the figures say
     QHash<qint64, qint64> task_speeds_; // of each download in it
+    QSet<qint64> held_speeds_;          // of those, the ones that say the last one there was
+    LastSpeed last_total_;
+    QHash<QString, LastSpeed> last_speeds_; // of each series
     qint64 peak_ = 0;
     qint64 session_bytes_ = 0;
     QHash<qint64, Seen> seen_;

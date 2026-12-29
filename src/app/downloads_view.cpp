@@ -846,7 +846,9 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
     last_schedule_ = settings_.downloadSchedule();
     sample_timer_.setInterval(SpeedHistory::kInterval);
     connect(&sample_timer_, &QTimer::timeout, this, [this] {
-        lookAtSpeed(tasks());
+        const auto tasks = this->tasks();
+        hearSpeeds(tasks);
+        lookAtSpeed(tasks);
         reorderNow(); // in the same frame, what each series says of it
     });
     rebuild();
@@ -1271,6 +1273,7 @@ void DownloadsView::rebuild() {
         transfers_ = transfers;
         connectionGoesOn(transfers);
     }
+    hearSpeeds(tasks);
     if (speedIsOld(tasks)) {
         lookAtSpeed(tasks);
     }
@@ -1869,6 +1872,19 @@ void DownloadsView::taskChanged(qint64 id) {
     seen_.insert(id, {.state = task->state, .bytes = task->bytesDone});
 }
 
+namespace {
+
+// How long the last speed is said with nothing new: what an episode takes to begin after another,
+// or after a pause. It is over before a cut is said (ConnectionPace).
+constexpr std::chrono::milliseconds kSpeedHeld = std::chrono::seconds(3);
+
+// On its way to bring bytes: what is checked, or waits in JDownloader, brings none.
+bool downloading(const Task& task) {
+    return task.state == TaskState::Resolving || movingTransfer(task);
+}
+
+} // namespace
+
 qint64 DownloadsView::speedOf(const Task& task) const {
     return task.state == TaskState::Downloading && !disconnected_ &&
                    display::begun(task.bytesPerSecond)
@@ -1876,13 +1892,46 @@ qint64 DownloadsView::speedOf(const Task& task) const {
                : 0;
 }
 
+void DownloadsView::hearSpeeds(const QList<Task>& tasks) {
+    const auto now = std::chrono::steady_clock::now();
+    QHash<QString, bool> going; // the series that download, and whether one of theirs has a speed
+    bool any = false;
+    for (const auto& task : tasks) {
+        if (downloading(task)) {
+            const bool heard = speedOf(task) > 0;
+            auto& series = going[task.slug];
+            series = series || heard;
+            any = any || heard;
+        }
+    }
+    const auto follow = [now](LastSpeed& last, bool goes, bool heard) {
+        if (heard) {
+            last.left = kSpeedHeld;
+        } else if (last.since) {
+            last.left -= std::chrono::ceil<std::chrono::milliseconds>(now - *last.since);
+        }
+        last.since = goes ? std::optional(now) : std::nullopt;
+    };
+    follow(last_total_, !going.isEmpty(), any);
+    last_speeds_.removeIf(
+        [](const auto& entry) { return entry->left <= std::chrono::milliseconds::zero(); });
+    for (auto entry = last_speeds_.begin(); entry != last_speeds_.end(); ++entry) {
+        follow(*entry, going.contains(entry.key()), going.value(entry.key()));
+    }
+}
+
 // The speed is looked at every two seconds, and before that when what it says is not so any more:
-// something downloads and it says nothing, or what stopped, or was taken out, is still in it. An
-// episode that ends in a series that goes on keeps its part until the next look: the series does
-// not slow down for it.
+// something downloads and it says nothing, or the last one there was when there is a new one, or
+// what stopped, or was taken out, is still in it. An episode that ends in a series that goes on
+// keeps its part until the next look: the series does not slow down for it.
 bool DownloadsView::speedIsOld(const QList<Task>& tasks) const {
+    if (std::ranges::any_of(tasks, [this](const Task& task) {
+            return (shown_speed_.total == 0 || held_speeds_.contains(task.id)) && speedOf(task) > 0;
+        })) {
+        return true;
+    }
     if (shown_speed_.total == 0) {
-        return std::ranges::any_of(tasks, [this](const Task& task) { return speedOf(task) > 0; });
+        return last_total_.holds() && std::ranges::any_of(tasks, downloading) && !disconnected_;
     }
     if (disconnected_) {
         return true;
@@ -1908,12 +1957,52 @@ bool DownloadsView::speedIsOld(const QList<Task>& tasks) const {
 void DownloadsView::lookAtSpeed(const QList<Task>& tasks) {
     SpeedReading reading{.at = QDateTime::currentMSecsSinceEpoch()};
     QHash<qint64, qint64> speeds;
+    const auto say = [&](const Task& task, qint64 speed) {
+        speeds.insert(task.id, speed);
+        reading.total += speed;
+        reading.native += native(task) ? speed : 0;
+    };
+    QHash<QString, qint64> heard; // of each series
+    QList<const Task*> silent;    // the first of each that goes on without one
     for (const auto& task : tasks) {
         if (const auto speed = speedOf(task); speed > 0) {
-            speeds.insert(task.id, speed);
-            reading.total += speed;
-            reading.native += native(task) ? speed : 0;
+            say(task, speed);
+            heard[task.slug] += speed;
         }
+    }
+    for (const auto& task : tasks) {
+        if (!disconnected_ && downloading(task) && !heard.contains(task.slug) &&
+            std::ranges::none_of(silent,
+                                 [&task](const Task* one) { return one->slug == task.slug; })) {
+            silent.append(&task);
+        }
+    }
+    for (auto entry = heard.cbegin(); entry != heard.cend(); ++entry) {
+        last_speeds_.insert(entry.key(), {.speed = entry.value(),
+                                          .left = kSpeedHeld,
+                                          .since = std::chrono::steady_clock::now()});
+    }
+    // Never more between all of them than there was: what the others gained is not counted twice.
+    qint64 rest = last_total_.holds() ? std::max<qint64>(0, last_total_.speed - reading.total) : 0;
+    held_speeds_.clear();
+    auto held = std::chrono::milliseconds::zero(); // how long it may be said
+    const auto hold = [&](const Task& task, const LastSpeed& last) {
+        const auto speed = std::min(rest, last.speed);
+        if (speed > 0 && last.holds()) {
+            say(task, speed);
+            rest -= speed;
+            held_speeds_.insert(task.id);
+            held = held > std::chrono::milliseconds::zero() ? std::min(held, last.left) : last.left;
+        }
+    };
+    for (const auto* task : std::as_const(silent)) {
+        hold(*task, last_speeds_.value(task->slug));
+    }
+    if (reading.total == 0 && !silent.isEmpty()) {
+        hold(*silent.first(), last_total_); // another series takes its turn
+    }
+    if (reading.total > 0) {
+        last_total_.speed = reading.total;
     }
     if (reading.total == 0 && shown_speed_.total == 0) {
         sample_timer_.stop();
@@ -1924,7 +2013,9 @@ void DownloadsView::lookAtSpeed(const QList<Task>& tasks) {
             !sample_timer_.isActive() && (past.isEmpty() || past.last().at < before)) {
             speed_history_.record({.at = before});
         }
-        sample_timer_.start();
+        sample_timer_.start(held > std::chrono::milliseconds::zero()
+                                ? std::min(SpeedHistory::kInterval, held)
+                                : SpeedHistory::kInterval);
     }
     task_speeds_ = std::move(speeds);
     recordSpeed(reading);
