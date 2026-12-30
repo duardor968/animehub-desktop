@@ -7,6 +7,10 @@ import AnimeHub.Controls
 // it is, «Seleccionar todo» while there is more, and then the page's own actions, with the main one
 // last, in blue, before its «⋯» (`overflow`). What does not fit goes to that one: `yields`, the first
 // one first, and then «Seleccionar todo», which the page's menu offers while `every.folded`.
+//
+// Nothing moves under the hand: until the pointer leaves the bar, what was pressed (`hand`) stays at
+// its pixel, and the rest comes and goes around it. A piece that has no more use once pressed says
+// `wanted: applies || hand === it` and `enabled: applies`.
 Item {
     id: root
 
@@ -22,6 +26,7 @@ Item {
     property string brief: text
     // There is nothing more to choose.
     property bool everything: false
+    property Item hand: null
 
     signal cleared()
     signal everythingChosen()
@@ -35,6 +40,27 @@ Item {
                 room += line.told(piece, "fullWidth") ?? 0
         }
         return room
+    }
+
+    // Where in the page it was pressed, and how far the bar steps aside for that to stay there, within
+    // its room.
+    property real place: 0
+    readonly property real stepped: {
+        const room = Math.max(0, Math.floor((available - width) / 2))
+        return hand === null ? 0 : Math.max(-room, Math.min(room, place - parent.x - hand.x))
+    }
+    transform: Translate { x: root.stepped }
+
+    HoverHandler {
+        id: over
+        onHoveredChanged: if (!hovered) root.hand = null
+    }
+    readonly property Item pressed: actions.find(piece => piece.pressed === true) ?? null
+    onPressedChanged: {
+        if (pressed === null || !over.hovered || InputModality.keyboard)
+            return
+        place = parent.x + stepped + pressed.x
+        hand = pressed
     }
 
     implicitWidth: line.implicitWidth
@@ -99,7 +125,8 @@ Item {
         }
         Button {
             id: every
-            wanted: !root.everything
+            wanted: !root.everything || root.hand === every
+            enabled: !root.everything
             flat: true
             text: "Seleccionar todo"
             onClicked: root.everythingChosen()

@@ -18,16 +18,37 @@ ChosenBar {
     yields: [removal, pause, first]
     overflow: more
 
+    // To go on and to try again are two: neither comes where the other was pressed.
+    component Main: Button {
+        id: main
+        required property bool applies
+        property string said
+
+        wanted: applies || root.hand === main
+        enabled: applies
+        width: implicitWidth - root.lacking
+        highlighted: true
+        text: applies ? root.selection.mainText : said
+        icon.width: 14
+        icon.height: 14
+        onClicked: {
+            said = text
+            root.selection.act()
+        }
+    }
+
     Button {
         id: first
-        wanted: root.inLine && root.selection.canMoveFirst
+        wanted: root.inLine && root.selection.canMoveFirst || root.hand === first
+        enabled: root.selection.canMoveFirst
         flat: true
         text: "Mover al principio"
         onClicked: root.selection.moveFirst()
     }
     Button {
         id: pause
-        wanted: root.inLine && root.selection.canPause
+        wanted: root.inLine && root.selection.canPause || root.hand === pause
+        enabled: root.selection.canPause
         flat: true
         text: "Pausar"
         onClicked: root.selection.pause()
@@ -39,18 +60,14 @@ ChosenBar {
         text: root.selection.removeText
         onClicked: root.selection.remove()
     }
-    Button {
-        wanted: root.selection.mainAction !== DownloadsSelection.Nothing
-        width: implicitWidth - root.lacking
-        highlighted: true
-        text: root.selection.mainText
-        icon.source: Theme.source({
-            [DownloadsSelection.Resume]: Theme.icon.play,
-            [DownloadsSelection.Start]: Theme.icon.download
-        }[root.selection.mainAction] ?? Theme.icon.retry)
-        icon.width: 14
-        icon.height: 14
-        onClicked: root.selection.act()
+    Main {
+        applies: root.selection.mainAction === DownloadsSelection.Resume
+        icon.source: Theme.source(Theme.icon.play)
+    }
+    Main {
+        applies: ![DownloadsSelection.Nothing, DownloadsSelection.Resume].includes(root.selection.mainAction)
+        icon.source: Theme.source(root.selection.mainAction === DownloadsSelection.Start ? Theme.icon.download
+                                                                                        : Theme.icon.retry)
     }
     ToolButton {
         id: more

@@ -1148,7 +1148,7 @@ def downloads_select(app):
     app.until("the three pause", lambda: all(
         set(states(app, title).values()) == {"paused"} for title in (FIRST, SECOND, THIRD)))  # fmt: skip
     app.until("they can go on", lambda: app.sees("Reanudar", role="Button", in_=PICKED))
-    expect(not app.sees("Pausar", role="Button", in_=PICKED), "and not stop again")
+    expect(not any(one["enabled"] for one in app.find("Pausar", role="Button", in_=PICKED)), "and not stop again")
     expect(picked(app) == {FIRST, SECOND, THIRD}, "still chosen")
     app.click("Reanudar", role="Button", in_=PICKED)
     app.until("one goes on", lambda: "downloading" in states(app, FIRST).values())
@@ -1201,6 +1201,65 @@ def downloads_select(app):
     app.key("Ctrl+z")
     app.until("Ctrl+Z brings the three back", lambda: [
         len(states(app, title)) for title in (FIRST, SECOND, THIRD)] == [8, 4, 12])  # fmt: skip
+
+
+@flow("downloads-select-steady", transfers=True, prepare=slow_downloads,
+      settings={"downloads/concurrent": "1"})  # fmt: skip
+def downloads_select_steady(app):
+    """Pausing and going on with the chosen ones moves nothing under the hand, neither of the bar nor
+    of what is on top of the page, and a second press does nothing else."""
+    queue_three(app)
+    ours = (FIRST, SECOND, THIRD)
+
+    def box(*label, **on):
+        return [round(side) for side in app.find(*label, **on)[0]["box"]]
+
+    def on_top():
+        return [box(name="heroEpisodesToggle"), box(type="ProgressBar", in_={"type": "LeadSeries"}),
+                app.find(like="A continuación", role="Heading")[0]["box"][1]]  # fmt: skip
+
+    def twice(action, done):
+        """Two presses in a row; what is pressed stays, and says no more."""
+        app.settle()
+        place, page = box(action, role="Button", in_=PICKED), on_top()
+        x, y, width, height = place
+        app.step(at=[x + width / 2, y + height / 2], ms=200)
+        for _ in range(2):
+            app.step(button="down")
+            app.step(button="up")
+            app.step(ms=150)
+        app.until(f"after «{action}»", done)
+        time.sleep(0.5)
+        app.settle()
+        expect(box(action, role="Button", in_=PICKED) == place, f"«{action}» at {place}, not "
+               f"{box(action, role='Button', in_=PICKED)}")  # fmt: skip
+        expect(not app.find(action, role="Button", in_=PICKED)[0]["enabled"], f"«{action}» with nothing more to do")
+        expect(on_top() == page, f"the page still at {page}, not {on_top()}")
+        expect(done(), f"one press of «{action}»")
+
+    def centred():
+        x, _, width, _ = box(**PICKED)
+        return abs(x + width / 2 - app.js("width", name="downloadsPage") / 2) <= 1
+
+    for width in (1366, 820):
+        app.js(f"window.width = {width}; window.height = 768")
+        app.settle()
+        before = on_top()
+        app.click(f"Seleccionar {FIRST}")
+        app.settle()
+        expect(on_top() == before, f"choosing leaves all at {before}, not {on_top()}")
+        expect(not app.sees(like="Pausar, ", in_={"type": "LeadSeries"}), "the bar is the one that acts")
+        app.click("Seleccionar todo", in_=PICKED)
+        expect(app.sees("3 animes", in_=PICKED), "the three")
+        twice("Pausar", lambda: all(set(states(app, title).values()) == {"paused"} for title in ours))
+        twice("Reanudar", lambda: not any("paused" in states(app, title).values() for title in ours))
+        app.send("away")
+        app.until("once the hand leaves, only what can be done", lambda: not app.sees(
+            "Reanudar", role="Button", in_=PICKED) and app.sees("Pausar", role="Button", in_=PICKED))  # fmt: skip
+        expect(centred(), "in the middle again")
+        app.key("Esc")
+        app.until("none chosen", lambda: not app.sees(**PICKED))
+        expect(on_top() == before, f"and so does letting go of them: {on_top()}")
 
 
 def half_downloaded(run, profile):

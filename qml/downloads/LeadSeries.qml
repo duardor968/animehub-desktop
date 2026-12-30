@@ -286,9 +286,15 @@ Item {
 
                 // What pauses it or moves it on goes first, as wide whichever it is, and what comes and
                 // goes, last: the rest stays in its place. While choosing, it is the other bar that
-                // acts: here only its episodes stay.
+                // acts: here only its episodes stay, where they were.
                 Bar {
                     id: actions
+                    // Without choosing, where its episodes are and how far it goes.
+                    property real before: 0
+                    property real reach: 0
+
+                    onImplicitWidthChanged: if (!root.selecting) reach = implicitWidth
+                    x: root.selecting ? before : 0
                     y: 6
                     available: root.width - words.x
                     yields: [transport]
@@ -333,6 +339,7 @@ Item {
                     Button {
                         id: episodes
                         objectName: "heroEpisodesToggle"
+                        onXChanged: if (!root.selecting) actions.before = x
                         text: root.expanded ? "Ocultar episodios" : "Ver episodios"
                         Accessible.name: text + " de " + root.title
                         Accessible.checkable: true
@@ -358,7 +365,7 @@ Item {
         id: horizon
         // The figures of the series change by the second: they have a room of their own.
         readonly property real wordsEnd: root.narrow ? root.figuresRoom - 24
-                                     : words.x + Math.max(320, actions.implicitWidth, widthOf(figures), widthOf(aside)) + 12
+                                     : words.x + Math.max(320, actions.reach, widthOf(figures), widthOf(aside)) + 12
         function widthOf(label) { return label.visible ? Math.ceil(label.contentWidth) : 0 }
 
         visible: opacity > 0
