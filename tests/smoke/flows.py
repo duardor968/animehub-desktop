@@ -4421,6 +4421,16 @@ def franchise_edge(app):
             said.append(app.js("opacity", **badge))
         expect(said[0] == 1 - last and said[-1] == last and len({one for one in said if 0 < one < 1}) > 3,
                f"the badge under the fan goes and comes back little by little, not {said}")
+    # And with the posters in another order as the fan closes, whichever is beside its old place has its own.
+    fan(1)
+    expect(app.js("fanned", **WORKS) == columns - 1, "the posters to know which is open")
+    app.js("app.library.reversed = !app.library.reversed")
+    app.send("away")
+    app.settle()
+    left = app.js("[fanned, Array.from({ length: count }, (_, at) => itemAtIndex(at)).filter(card => card?.covered).length]", **WORKS)
+    expect(left == [-1, 0], f"none under a fan that is not there, not {left}")
+    app.js("app.library.reversed = !app.library.reversed")
+    app.settle()
 
     for number in (1, 2, 3):
         place = fan(number)

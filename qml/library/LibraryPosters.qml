@@ -19,8 +19,10 @@ GridView {
 
     readonly property real span: width - 2 * Theme.section
     readonly property int columns: Theme.posterColumns(span)
-    // The franchise whose works are over the next poster, or its own over the one before.
-    property int fanned: -1
+    // The franchise whose works are over the next poster, or its own over the one before: the card, which
+    // may be in another place, or be gone, by the time it closes.
+    property Item fan: null
+    readonly property int fanned: fan?.index ?? -1 // qmllint disable missing-property
     property bool leaning: false
     readonly property int cardWidth: Math.floor((span - (columns - 1) * Theme.posterGap) / columns)
     readonly property real veil: Math.max(0, Math.min(1, (contentY - originY) / 60))
@@ -137,9 +139,9 @@ GridView {
         onFannedChanged: {
             if (fanned) {
                 root.leaning = fan.missing > 0
-                root.fanned = index
-            } else if (root.fanned === index) {
-                root.fanned = -1
+                root.fan = card
+            } else if (root.fan === card) {
+                root.fan = null
             }
         }
         covered: root.fanned >= 0 && ((root.fanned === index - 1 && index % root.columns > 0)
