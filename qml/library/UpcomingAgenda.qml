@@ -88,12 +88,15 @@ Column {
 
                     Label {
                         anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, name.width - (chip.visible ? chip.width + parent.spacing : 0))
+                        elide: Text.ElideRight
                         text: entry.modelData.episodeText + (entry.after !== "" ? " · " + entry.after : "")
                         color: Tokens.secondary
                         font.pixelSize: Tokens.metaSize
                         Accessible.ignored: true
                     }
                     StateChip {
+                        id: chip
                         anchors.verticalCenter: parent.verticalCenter
                         text: entry.modelData.stateLabel
                         Accessible.ignored: true

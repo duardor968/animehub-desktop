@@ -1335,10 +1335,9 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
         const auto state = schedule::state(next, now);
         QString since;
         if (next.late && due.date() < local_date) {
-            since = QStringLiteral("desde el ") +
-                    (due.date().daysTo(local_date) < 7
-                         ? schedule::weekdayName(due.date().dayOfWeek() - 1).toLower()
-                         : display::date(next.at, local_date));
+            since = due.date().daysTo(local_date) < 7
+                        ? schedule::weekdayName(due.date().dayOfWeek() - 1).toLower()
+                        : display::date(next.at, local_date);
         }
         return QVariantMap{
             {QStringLiteral("slug"), airing.entry->slug},

@@ -863,6 +863,8 @@ private slots:
                   api::AnimeStatus::Finished, 12);
         add_anime(QStringLiteral("future-show"), QStringLiteral("Future Show"),
                   api::AnimeStatus::Airing, 12);
+        add_anime(QStringLiteral("late-show"), QStringLiteral("Late Show"),
+                  api::AnimeStatus::Airing, 12);
 
         QVERIFY(repo.setWatchState(QStringLiteral("hero-show"), 1, library::WatchState::Watched));
         QVERIFY(repo.setWatchState(QStringLiteral("hero-show"), 2, library::WatchState::Watching,
@@ -879,6 +881,7 @@ private slots:
                 ? QDateTime(local_now.date(), QTime(0, 0, 30), local_now.timeZone()).toUTC()
                 : now;
         const auto future_basis = now.addDays(-5); // +7 days => 2 days ahead
+        const auto late_basis = now.addDays(-8);   // +7 days => yesterday
 
         const auto make_entry = [](const QString& slug, const QString& title, const QString& status,
                                    int number, const QDateTime& basis, bool is_final) {
@@ -907,6 +910,8 @@ private slots:
                            QStringLiteral("AIRING"), 3, aired_today, false),
                 make_entry(QStringLiteral("future-show"), QStringLiteral("Future Show"),
                            QStringLiteral("AIRING"), 3, future_basis, false),
+                make_entry(QStringLiteral("late-show"), QStringLiteral("Late Show"),
+                           QStringLiteral("AIRING"), 3, late_basis, false),
             };
             const auto iso_now = now.toString(Qt::ISODateWithMs);
             const QJsonObject body{
@@ -952,9 +957,17 @@ private slots:
         QCOMPARE(today_group.value(QStringLiteral("name")).toString(), QStringLiteral("Hoy"));
         QVERIFY(today_group.value(QStringLiteral("isToday")).toBool());
         const auto today_items = today_group.value(QStringLiteral("items")).toList();
-        QCOMPARE(today_items.size(), 2);
-        const auto finale_item = today_items.at(0).toMap();
-        const auto aired_item = today_items.at(1).toMap();
+        QCOMPARE(today_items.size(), 3);
+        // Due yesterday and not out: today's until it is, with its day.
+        const auto late_item = today_items.at(0).toMap();
+        QCOMPARE(late_item.value(QStringLiteral("slug")).toString(), QStringLiteral("late-show"));
+        QCOMPARE(late_item.value(QStringLiteral("stateLabel")).toString(),
+                 QStringLiteral("Retrasado"));
+        QCOMPARE(
+            late_item.value(QStringLiteral("since")).toString(),
+            app::schedule::weekdayName(local_now.date().addDays(-1).dayOfWeek() - 1).toLower());
+        const auto finale_item = today_items.at(1).toMap();
+        const auto aired_item = today_items.at(2).toMap();
         QCOMPARE(finale_item.value(QStringLiteral("slug")).toString(),
                  QStringLiteral("finale-show"));
         QCOMPARE(finale_item.value(QStringLiteral("state")).toString(), QStringLiteral("finale"));

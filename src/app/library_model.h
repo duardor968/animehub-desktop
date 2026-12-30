@@ -115,7 +115,7 @@ class LibraryModel final : public QAbstractListModel {
     // today always there and the other days only with something. An item: slug, title, posterUrl,
     // time, episodeText, slotMinutes, state ("aired", "finale", "late", "upcoming" for the rest of
     // today, or empty), stateLabel once something happened ("Emitido", "Final", "Retrasado") and
-    // since, the day a late one was due before today ("desde el viernes").
+    // since, the day a late one was due before today ("viernes").
     Q_PROPERTY(QVariantList agenda READ agenda NOTIFY agendaChanged)
     // Full catalog Monday–Sunday weekly schedule, sorted by (weekday, slotMinutes, title).
     // With a signal of its own: "en 28 min" changes by the minute, and only its page cares.
