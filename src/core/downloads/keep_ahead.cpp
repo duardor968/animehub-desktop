@@ -1096,13 +1096,21 @@ bool KeepAhead::fill(const QString& slug, Work& work, const Reading& reading) {
     const auto wanted = wantedOf(slug, work, reading);
     qint64 largest = 0;
     QList<double> missing;
+    // Looked at again once the disks say which ones are lost, or the library lets go of one that
+    // was deleted: another takes its place.
+    bool unsettled = !downloads.disks().ready();
     for (const auto& episode : reading.episodes) {
         largest = std::max(largest, episode.fileSize);
-        if (wanted.contains(episode.number) && !isHeld(slug, work, episode)) {
+        if (!wanted.contains(episode.number)) {
+            continue;
+        }
+        if (!isHeld(slug, work, episode)) {
             missing.append(episode.number);
+        } else if (!episode.filePath.isEmpty()) {
+            unsettled = unsettled || downloads.disks().file(episode.filePath) == FileState::Deleted;
         }
     }
-    work.wanted = false;
+    work.wanted = unsettled;
     if (missing.isEmpty()) {
         return false;
     }

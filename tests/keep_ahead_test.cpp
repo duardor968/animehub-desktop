@@ -179,6 +179,61 @@ private slots:
         QCOMPARE(queued(), (QList<double>{3, 4}));
     }
 
+    // Deleted with AnimeHub closed, the next one takes its place, whoever sees it first at the
+    // start: the rule or the library.
+    void whatWasDeletedWhileClosedLeavesItsPlaceToTheNext_data() {
+        QTest::addColumn<bool>("ruleFirst");
+        QTest::newRow("the rule sees it first") << true;
+        QTest::newRow("the library sees it first") << false;
+    }
+    void whatWasDeletedWhileClosedLeavesItsPlaceToTheNext() {
+        QFETCH(const bool, ruleFirst);
+        store(1);
+        store(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        keep_.reset();
+        QVERIFY(QFile::remove(pathOf(1)));
+        f_.restart();
+        f_.manager->setQueueRunning(false);
+        if (!ruleFirst) {
+            connect(&f_.manager->disks(), &KnownDisks::changed, library_.get(),
+                    &library::LibraryService::verifyFiles);
+        }
+        makeKeepAhead();
+        settle();
+        library_->verifyFiles();
+        settle();
+        QCOMPARE(refused(), (QStringList{u"keep_ahead.skip/%1/1"_s.arg(kFrieren)}));
+        QCOMPARE(queued(), (QList<double>{3}));
+    }
+
+    // After a copy was restored, a rule raised before the disks have answered for the first time:
+    // what turns out to be lost is asked for all the same.
+    void aRuleRaisedBeforeTheFirstDiskAnswerStillFillsLostOnes() {
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        store(1);
+        store(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        settle();
+        keep_.reset();
+        QVERIFY(QFile::remove(pathOf(1)));
+        disk.hang();
+        const auto answer = qScopeGuard([&disk] { disk.answer(); });
+        f_.restart();
+        f_.manager->setQueueRunning(false);
+        makeKeepAhead(true, true);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        for (int turn = 0; turn < 8; ++turn) {
+            QCoreApplication::processEvents();
+        }
+        QVERIFY(!f_.manager->disks().ready());
+        disk.answer();
+        settle();
+        QCOMPARE(queued(), (QList<double>{1}));
+    }
+
     // Red zone: what the person took away does not come back by itself.
     void neverBringsBackWhatThePersonCancelledOrDeleted_data() {
         QTest::addColumn<QString>("how");
@@ -221,6 +276,7 @@ private slots:
         settle();
         const auto before = queued();
         QVERIFY(!before.contains(2));
+        QVERIFY(!on_disk || !before.contains(3)); // no other comes for the room it made
         library_->announce(kFrieren);
         settle();
         QCOMPARE(queued(), before);
