@@ -1184,6 +1184,61 @@ private slots:
         f.cleanup();
     }
 
+    // Of two episodes at once, the first to bring something says how fast it goes.
+    void anyEpisodeEndsTheLastSpeed() {
+        using animehub::testing::FakeTransferEngine;
+        animehub::testing::FakeDownloadFixture f;
+        f.init(false);
+        f.maxConcurrent = 2;
+        const auto slug = animehub::testing::kFrieren;
+        f.server->route(
+            "POST", "/api/v1/anime/" + slug.toLatin1() + "/downloads/resolve",
+            [](const HttpTestServer::Request&) {
+                return HttpTestServer::Response{
+                    .body = animehub::testing::resolution(
+                        {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/e")}})};
+            });
+        f.server->json("/api/file/e/info", R"({"name":"e.mp4","size":40000})");
+        f.makeManager(true, [](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            entry.totalBytes = 40'000;
+            entry.completedBytes = 5'000;
+            entry.bytesPerSecond = 1'500'000;
+            return std::nullopt;
+        });
+        library::LibraryService library(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        {
+            app::DownloadsView view(*f.manager, library, player, settings);
+            for (const double number : {1, 2}) {
+                QVERIFY(f.manager->enqueue(slug, number, animehub::testing::titleOf(slug),
+                                           downloads::TaskOrigin::Manual));
+            }
+            const auto both = QStringLiteral("3,0 MB/s");
+            QTRY_COMPARE_WITH_TIMEOUT(view.totalSpeedText(), both, 20'000);
+            for (const qsizetype first : {0, 1}) {
+                f.manager->pauseSeries(slug);
+                QTRY_COMPARE_WITH_TIMEOUT(view.totalSpeedText(), QStringLiteral("0 KB/s"), 1'000);
+                for (const auto& gid : f.engine->pausedGids()) {
+                    f.engine->setProgress(gid, 7'000, 40'000, 0);
+                    f.engine->pause(gid);
+                }
+                f.manager->resumeSeries(slug);
+                QTRY_COMPARE_WITH_TIMEOUT(view.totalSpeedText(), both, 1'000);
+                QTRY_COMPARE_WITH_TIMEOUT(f.engine->activeGids().size(), 2, 5'000);
+                f.engine->setProgress(f.engine->activeGids().at(first), 8'000, 40'000, 2'000'000);
+                QTRY_COMPARE_WITH_TIMEOUT(view.totalSpeedText(), QStringLiteral("2,0 MB/s"), 1'200);
+                for (const auto& gid : f.engine->activeGids()) {
+                    f.engine->setProgress(gid, 9'000, 40'000, 1'500'000);
+                }
+                QTRY_COMPARE_WITH_TIMEOUT(view.totalSpeedText(), both, 5'000);
+            }
+        }
+        f.cleanup();
+    }
+
     // A series taken from the first episode to the last, two at a time, beside another one:
     // whatever comes and goes, how far it is only goes on, and the bar, the lead and the row agree.
     void figuresGoOnAndAgreeFromTheFirstEpisodeToTheLast() {

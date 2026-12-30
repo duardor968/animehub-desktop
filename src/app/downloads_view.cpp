@@ -1938,12 +1938,15 @@ void DownloadsView::hearSpeeds(const QList<Task>& tasks) {
 }
 
 // The speed is looked at every two seconds, and before that when what it says is not so any more:
-// something downloads and it says nothing, or the last one there was when there is a new one, or
-// what stopped, or was taken out, is still in it. An episode that ends in a series that goes on
-// keeps its part until the next look: the series does not slow down for it.
+// something downloads and it says nothing, or the last one there was when there is a new one,
+// whichever episode it is of, or what stopped, or was taken out, is still in it. An episode that
+// ends in a series that goes on keeps its part until the next look: the series does not slow down
+// for it.
 bool DownloadsView::speedIsOld(const QList<Task>& tasks) const {
     if (std::ranges::any_of(tasks, [this](const Task& task) {
-            return (shown_speed_.total == 0 || held_speeds_.contains(task.id)) && speedOf(task) > 0;
+            return (shown_speed_.total == 0 || held_speeds_.contains(task.id) ||
+                    (!held_speeds_.isEmpty() && !task_speeds_.contains(task.id))) &&
+                   speedOf(task) > 0;
         })) {
         return true;
     }
