@@ -1019,15 +1019,18 @@ def backdrop(app):
     """From one page to another, and from one anime to the next, there is always an art whole on view: the
     canvas is not seen between two of them. And it ends in its own, with no other kept."""
     art = {"type": "Backdrop"}
-    works = ("Hibari Station", SERIES, "Machi no Akari", "Kaze no Kōkai")  # the third has no art
+    bare = "Machi no Akari"  # neither its art nor its poster can be had: only the canvas is left
+    works = ("Hibari Station", SERIES, bare, "Kaze no Kōkai")
+    whole = "[front, back].filter(one => one.key !== '' && one.opacity === 1).length"
 
     def walk(what, go):
+        toned = "true" if bare in what else "String(front.field) !== ''"
         app.js(go)
-        way = app.frames("[front, back].filter(one => one.key !== '' && one.opacity === 1).length", 26, **art)
+        way = app.frames(whole, 26, **art)
         expect(all(way), f"{what}: an art whole in every frame, not {way}")
         app.settle()
-        shown = app.js("[front.key === key, front.opacity, back.key, String(front.colours) !== '']", **art)
-        expect(shown == [True, 1, "", True], f"{what}: its own alone at the end, not {shown}")
+        shown = app.js(f"[front.key === key, front.opacity, back.key, String(front.colours) !== '', {toned}]", **art)
+        expect(shown == [True, 1, "", True, True], f"{what}: its own alone at the end, not {shown}")
 
     for title in works:
         walk(f"from Inicio to {title}", f"window.openAnime('{slugify(title)}')")
@@ -1037,9 +1040,9 @@ def backdrop(app):
     # Three in a row, each before the last has come: the last one stays.
     for title in works[:3]:
         app.js(f"window.openAnime('{slugify(title)}')")
-        way = app.frames("[front, back].filter(one => one.key !== '' && one.opacity === 1).length", 4, **art)
+        way = app.frames(whole, 4, **art)
         expect(all(way), f"in a hurry to {title}: {way}")
-    walk("the last of three", "0")
+    walk(f"the last of three, {works[2]}", "0")
     # With no art before it, it opens in its own colours.
     for title in works[:2]:
         app.click("Animes", role="ListItem")
@@ -1049,10 +1052,20 @@ def backdrop(app):
         app.settle()
         drawn = app.js("front.drawn", **art)
         expect(drawn == 1, f"{title} with its art too, not {drawn} of it")
-    # Without an art, in the colours of its poster.
-    app.js("source = ''", **art)
-    walk("with no art", "0")
-    expect(app.js("String(front.colours) === String(fallback) && front.drawn === 0", **art), "those of its poster")
+    # Without an art, or with one that cannot be had, in the colours of its poster: on the page, and as it
+    # opens again with nothing before it.
+    toned = "front.opacity === 1 && String(front.colours) === String(fallback) && String(front.field) !== ''"
+    for what, source in (
+        ("with no art", "''"),
+        ("with one that cannot be had", "String(fallback).replace(/poster.[^/]+$/, 'backdrop/missing.png')"),
+    ):
+        app.js(f"source = {source}", **art)
+        walk(what, "0")
+        expect(app.js(f"{toned} && front.drawn === 0", **art), f"{what}, those of its poster")
+        app.click("Animes", role="ListItem")
+        app.js(f"window.openAnime('{slugify(works[1])}')")
+        seen = app.frames(toned, 26, **art)
+        expect(all(seen), f"{what}, from the posters: those and no other, not {seen}")
 
 
 @flow("anime-position")

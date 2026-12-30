@@ -8,7 +8,8 @@ import AnimeHub.Controls
 // only the colours of `fallback` (a poster) stay: a small picture is never blown up. A new one
 // cross-fades over the old one, once it is there to be seen, and a page that opens goes on from the
 // art of the one before it: between two of them the plain canvas is never seen. With none before, it
-// opens in the colours of its own, for the picture to come over them.
+// opens in the colours of its own, for the picture to come over them. One that cannot be had is as
+// none: the poster's colours.
 Item {
     id: root
 
@@ -22,7 +23,9 @@ Item {
     // 1 the art, 0 only the canvas: for a page that scrolls over it.
     property real strength: 1
 
-    readonly property bool hasArt: String(source) !== ""
+    readonly property bool hasArt: String(source) !== "" && String(source) !== String(missing)
+    // The picture that could not be had, until the page is opened again.
+    property url missing
     // What it shows: with a picture, that one, whatever `fallback` turns to.
     readonly property string key: hasArt ? "art " + source : String(fallback) !== "" ? "colours " + fallback : ""
 
@@ -54,6 +57,7 @@ Item {
         if (shell)
             shell.artOnView = root // qmllint disable missing-property
         opening = true
+        missing = ""
         openedAt = Date.now()
         Qt.callLater(present)
     }
@@ -71,12 +75,18 @@ Item {
             waiting = false
             back.clear()
         } else {
-            // Of another anime, from the last time this page was seen.
-            if (opening && !covered)
-                front.clear()
             if (back.key !== key) {
                 waiting = false
-                back.show(key, source, hasArt ? source : fallback)
+                back.show(key, hasArt ? source : "", hasArt ? source : fallback)
+            }
+            // What this page showed the last time is of another anime. Without the colours of the art
+            // yet, it opens in the poster's, if they are known.
+            if (opening && !covered) {
+                front.clear()
+                if (hasArt && String(back.field) === "" && String(AmbientPalette.wash(fallback, Tokens.dark)) !== "") {
+                    front.show("colours " + fallback, "", fallback)
+                    front.opacity = 1
+                }
             }
             waiting = true
             settle(opening && !covered && String(back.field) !== "")
@@ -134,9 +144,12 @@ Item {
         readonly property url field: AmbientPalette.revision >= 0 ? AmbientPalette.wash(colours, Tokens.dark) : ""
         readonly property bool colouring: AmbientPalette.revision >= 0 && String(field) === ""
                                           && AmbientPalette.pending(colours)
-        readonly property bool ready: !colouring
-                                      && (String(art) === "" || picture.status === Image.Ready
-                                          || picture.status === Image.Error)
+        readonly property bool failed: picture.status === Image.Error
+        readonly property bool ready: !colouring && (String(art) === "" || picture.status === Image.Ready
+                                                     || failed && String(field) !== "")
+        // Neither its picture nor its colours.
+        readonly property bool lost: failed && !colouring && String(field) === ""
+        onLostChanged: if (lost && String(art) === String(root.source)) root.missing = art
 
         function show(name, picture, tones) {
             key = name
