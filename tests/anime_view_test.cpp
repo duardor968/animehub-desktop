@@ -2223,6 +2223,83 @@ private slots:
         QVERIFY(QFile::exists(file));
     }
 
+    // While it is asked about, the queue goes on: only that download is cancelled, and only if it
+    // is still there.
+    void onlyTheDownloadAskedAboutIsCancelled_data() {
+        QTest::addColumn<QString>("since");
+        for (const auto* since : {"nothing", "started", "left for later", "ended", "taken out",
+                                  "taken out and added again"}) {
+            QTest::newRow(since) << QString::fromLatin1(since);
+        }
+    }
+    void onlyTheDownloadAskedAboutIsCancelled() {
+        QFETCH(QString, since);
+        testing::FakeDownloadFixture f;
+        f.init();
+        const auto stop = qScopeGuard([&f] { f.cleanup(); });
+        f.serveMegaApi();
+        f.resolveTo(testing::resolution({{"MEGA", testing::megaUrl()}}));
+        const auto slug = testing::kFrieren;
+        QVERIFY(f.library->setInLibrary(slug, true));
+        QVERIFY(f.library->syncEpisodes(
+            slug,
+            {{.id = QStringLiteral("1"), .number = 1}, {.id = QStringLiteral("2"), .number = 2}},
+            false));
+        library::LibraryService service(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        AnimeView view(app::Services{*f.api, service, *f.manager, player, settings});
+        view.open(slug);
+        f.engine->setAutoHold(64 * 1024, testing::megaEncrypted().size());
+        QVERIFY(f.enqueueMany(slug, {1}));
+        QTRY_VERIFY_WITH_TIMEOUT(f.taskFor(slug, 1)->bytesDone > 0, testing::kDownloadTestTimeout);
+        const auto id = f.taskFor(slug, 1)->id;
+        if (since == u"started") {
+            f.manager->pause(id);
+            QTRY_COMPARE(f.manager->task(id)->state, TaskState::Paused);
+        }
+
+        QSignalSpy asked(&view, &AnimeView::cancelConfirmationNeeded);
+        QSignalSpy for_good(&view, &AnimeView::doneForGood);
+        view.cancelDownload(1);
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(for_good.size(), 0);
+        QVERIFY(f.manager->activeTaskFor(slug, 1));
+        if (since == u"started") {
+            f.manager->resume(id);
+        } else if (since == u"left for later") {
+            f.manager->moveToLater({id});
+        } else if (since == u"ended") {
+            f.engine->complete(f.engine->activeGids().first(), testing::megaEncrypted());
+            QTRY_COMPARE_WITH_TIMEOUT(f.manager->task(id)->state, TaskState::Completed,
+                                      testing::kDownloadTestTimeout);
+        } else if (since.startsWith(u"taken out")) {
+            f.manager->cancel(id);
+            QTRY_VERIFY(!f.manager->activeTaskFor(slug, 1));
+            if (since.endsWith(u"again")) {
+                QVERIFY(f.enqueueMany(slug, {1}));
+            }
+        }
+        view.cancelDownload(1, true);
+
+        const bool same = since == u"nothing" || since == u"started";
+        QCOMPARE(for_good.size(), same ? 1 : 0); // nothing before it is taken back any more
+        const auto left = f.manager->activeTaskFor(slug, 1);
+        if (since == u"left for later") {
+            QVERIFY(left && left->id == id && left->held);
+        } else if (since.endsWith(u"again")) {
+            QVERIFY(left && left->id != id);
+        } else {
+            QTRY_VERIFY(!f.manager->activeTaskFor(slug, 1));
+        }
+        if (since == u"ended") {
+            QCOMPARE(f.manager->task(id)->state, TaskState::Completed);
+            QVERIFY(QFile::exists(f.library->episode(slug, 1)->value().filePath));
+        }
+    }
+
     // The button that names how many downloads those; the watched ones are asked for apart.
     void theButtonDownloadsWhatItSays() {
         Fixture f;

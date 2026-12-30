@@ -585,6 +585,7 @@ private:
     QString last_synopsis_;
     QString problem_;
     bool offline_ = false;
+    qint64 cancel_asked_ = 0; // the download that cancelConfirmationNeeded() asks about
     QDateTime saved_at_; // when what is on view was brought
     std::function<void()> undo_;
     QTimer notify_timer_;

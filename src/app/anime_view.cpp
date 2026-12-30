@@ -1657,17 +1657,16 @@ void AnimeView::resumeDownload(double number) {
 
 void AnimeView::cancelDownload(double number, bool confirmed) {
     const auto task = episodes_.task(number);
-    if (!task) {
+    // Left for later while it was asked about, or taken out and asked for again: it stays.
+    if (!task || (confirmed && (task->held || task->id != cancel_asked_))) {
         return;
     }
     if (task->held) {
-        // Left for later while it was asked about: it stays.
-        if (!confirmed) {
-            requests_.removeFromLater({task->id});
-        }
+        requests_.removeFromLater({task->id});
         return;
     }
     if (!confirmed && task->bytesDone > 0) {
+        cancel_asked_ = task->id;
         emit cancelConfirmationNeeded(
             number,
             single() ? QStringLiteral("¿Cancelar la descarga de %1?").arg(title())
