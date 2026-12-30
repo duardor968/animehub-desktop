@@ -311,11 +311,19 @@ void StorageView::readFiles(const QString& directory, FileState state) {
 }
 
 void StorageView::useDisk() {
-    // The one that was offered may have gone meanwhile.
-    if (!downloads_.useDisk(directory_())) {
-        emit message(display::absence(FileState::Away), true);
-    }
-    readDisk();
+    const auto directory = directory_();
+    library_.ask({.who = this,
+                  .what = QStringLiteral("disk"),
+                  .paths = {.folders = {directory}},
+                  .act =
+                      [this, directory] {
+                          // The one that was offered may have gone meanwhile.
+                          if (!downloads_.useDisk(directory)) {
+                              emit message(display::absence(FileState::Away), true);
+                          }
+                          readDisk();
+                      },
+                  .asked = true});
 }
 
 void StorageView::show(QList<Row> rows) {
@@ -529,6 +537,7 @@ void StorageView::dismiss() {
 }
 
 void StorageView::finished(const library::Cleanup& result) {
+    restoreNext();
     emit busyChanged();
     selectAll(false);
     if (active_) {
@@ -571,22 +580,35 @@ void StorageView::undo() {
     if (cleaned_.isEmpty() || busy()) {
         return;
     }
-    if (const auto state = library_.stateOf(cleaned_.last().files.first().file.path);
-        library::isAway(state)) {
-        emit message(display::absence(state), true); // it can still be undone, with the disk back
+    const auto last = cleaned_.takeLast();
+    emit undoChanged();
+    QStringList paths;
+    for (const auto& cleaned : last.files) {
+        paths.append(cleaned.file.path);
+    }
+    library_.undos().bringBack(
+        {.who = this, .text = last.text, .files = paths, .back = [this, last] {
+             undone_.append(last.files);
+             restoreNext();
+             return false; // it is told once they are back
+         }});
+}
+
+void StorageView::restoreNext() {
+    if (undone_.isEmpty() || busy()) {
         return;
     }
+    const auto files = undone_.takeFirst();
     done_ = 0;
-    const auto last = cleaned_.takeLast();
-    moving_ = static_cast<int>(last.files.size());
+    moving_ = static_cast<int>(files.size());
     returning_ = true;
-    cleaner_.restore(last.files);
-    emit undoChanged();
+    cleaner_.restore(files);
     emit busyChanged();
 }
 
 void StorageView::restored(int count, int missing, const QString& error,
                            const QList<library::CleanedFile>& left) {
+    restoreNext();
     emit busyChanged();
     if (!left.isEmpty()) {
         qint64 bytes = 0;

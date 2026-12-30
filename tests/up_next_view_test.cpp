@@ -1,6 +1,7 @@
 #include "app/up_next_view.h"
 
 #include "support/library_test_support.h"
+#include "support/patient.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -376,6 +377,31 @@ private slots:
         QTRY_VERIFY(view_->playable());
         view_->play();
         QCOMPARE(played(), QStringList{QStringLiteral("dandadan-5")});
+    }
+
+    // Taken off the list while its disk sleeps, it is not played, nor what has its place.
+    void whatLeavesTheListWhileItsDiskSleepsIsNotPlayed() {
+        testing::SleepingDisk disk;
+        QVERIFY(!f_->keep(kFrieren, 1).isEmpty() && !f_->keep(kFrieren, 2).isEmpty());
+        view_->append(kFrieren, {1, 2});
+        f_->service->setWhereabouts(disk.whereabouts());
+        const auto answers = [&disk] {
+            disk.wake();
+            util::pool().waitForDone();
+            QCoreApplication::processEvents();
+        };
+        disk.sleep();
+        view_->playFrom(0);
+        view_->removeEpisode(kFrieren, 1);
+        QTRY_COMPARE(order(), QStringLiteral("frieren2"));
+        answers();
+        QVERIFY(started_.isEmpty());
+        disk.sleep();
+        view_->play(); // the first one there is by then
+        QVERIFY(started_.isEmpty());
+        answers();
+        QTRY_COMPARE(played(), QStringList{QStringLiteral("frieren-2")});
+        f_->service->setWhereabouts({});
     }
 
     // Its disk is not there: it was not deleted.

@@ -2283,9 +2283,28 @@ bool DownloadManager::useDisk(const QString& folder, bool chosen) {
     return true;
 }
 
-bool DownloadManager::useDisks(QStringList folders) {
-    folders.removeDuplicates();
-    return std::ranges::all_of(folders, [this](const QString& folder) { return useDisk(folder); });
+void DownloadManager::useDisks(const QStringList& files, const QStringList& targets, QObject* who,
+                               std::function<void()> gone) {
+    disks().requests().ask({.who = who,
+                            .what = QStringLiteral("disk of ") + (files + targets).join(u'|'),
+                            .paths = {.files = files + targets},
+                            .act =
+                                [this, files, targets, gone = std::move(gone)] {
+                                    QStringList folders;
+                                    for (const auto& file : files) {
+                                        folders.append(KnownDisks::homeOf(file));
+                                    }
+                                    for (const auto& target : targets) {
+                                        folders.append(QFileInfo(target).absolutePath());
+                                    }
+                                    folders.removeDuplicates();
+                                    if (!std::ranges::all_of(folders, [this](const auto& folder) {
+                                            return useDisk(folder);
+                                        })) {
+                                        gone();
+                                    }
+                                },
+                            .asked = true});
 }
 
 bool DownloadManager::leftWithItsDisk(qint64 id) {

@@ -260,6 +260,13 @@ QString folderAbsence(library::FileState why) {
                                 : QStringLiteral("La carpeta ya no está en el disco.");
 }
 
+QString undoWaits(library::FileState why, const QString& text) {
+    return absence(why) +
+           (why == library::FileState::Replaced ? QStringLiteral(" Al volver el suyo se deshará: ")
+                                                : QStringLiteral(" Al conectarlo se deshará: ")) +
+           text;
+}
+
 QString notPlayed(library::FileState why, const QString& error) {
     return why == library::FileState::Here ? storageError(error) : absence(why);
 }

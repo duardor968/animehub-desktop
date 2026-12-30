@@ -3,6 +3,7 @@
 
 #include "library_dump.h"
 #include "library_test_support.h"
+#include "patient.h"
 #include "util/file_names.h"
 
 #include <QElapsedTimer>
@@ -316,6 +317,46 @@ private slots:
         QVERIFY(QFile::exists(copies[0]) && QFile::exists(copies[1]));
         QCOMPARE(page.view->totalText(), app::display::bytes(31'000));
         COMPARE_LIBRARY(testing::everythingIn(*fixture.db), before);
+    }
+
+    // Undone while its disk sleeps, a cleaning comes back whatever is cleaned meanwhile, and that
+    // one stays: also when it is still under way.
+    void anUndoIsOfItsOwnCleaning_data() {
+        QTest::addColumn<bool>("ended");
+        QTest::newRow("the other one has ended") << true;
+        QTest::newRow("the other one goes on") << false;
+    }
+    void anUndoIsOfItsOwnCleaning() {
+        QFETCH(const bool, ended);
+        testing::SleepingDisk disk;
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 1, 1));
+        QVERIFY(fixture.add(kB, QStringLiteral("Otro"), 1, 1));
+        const auto first = fixture.keep(kA, 1, {}, 1000);
+        const auto second = fixture.keep(kB, 1, {}, 2000);
+        fixture.service->setWhereabouts(disk.whereabouts());
+        page.show();
+        QSignalSpy undoable(page.view.get(), &StorageView::undoable);
+        page.view->clean({kA});
+        page.view->confirm();
+        QVERIFY(undoable.wait());
+        disk.sleep();
+        page.view->undo();
+        QCOMPARE(page.view->undoText(), QString());
+        page.view->clean({kB});
+        page.view->confirm();
+        QVERIFY(page.view->busy());
+        if (ended) {
+            QVERIFY(undoable.wait());
+        }
+        disk.wake();
+        QTRY_VERIFY(QFile::exists(first) && !page.view->busy());
+        QTRY_COMPARE(undoable.size(), 2);
+        QVERIFY(!QFile::exists(second));
+        QCOMPARE(page.view->undoText(), undoable.last().first().toString());
+        page.view->undo();
+        QTRY_VERIFY(QFile::exists(second) && !page.view->busy());
     }
 
     // Stopped, going or coming back: what moved stays moved, and the rest is still to be undone.

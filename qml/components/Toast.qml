@@ -9,7 +9,14 @@ import AnimeHub.Controls
 Item {
     id: root
 
+    // One that stays until something else is said: what waits.
+    function stay(text, problem, actionText, action) {
+        show(text, problem, actionText, action)
+        staying = true
+        timer.stop()
+    }
     function show(text, problem, actionText, action, wayOutText, wayOut) {
+        staying = false
         if (act.button.activeFocus && !actionText || out.button.activeFocus && !wayOutText)
             giveBack()
         label.text = text
@@ -26,6 +33,8 @@ Item {
     }
 
     property bool shown: false
+    property bool staying: false
+    readonly property alias text: label.text
     property bool problem: false
     property string actionText
     property var action: null
@@ -105,6 +114,7 @@ Item {
         if (act.button.activeFocus || out.button.activeFocus)
             giveBack()
         shown = false
+        staying = false
         action = null
         wayOut = null
     }

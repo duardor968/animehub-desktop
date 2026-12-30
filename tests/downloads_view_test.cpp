@@ -4345,15 +4345,16 @@ private slots:
         QCOMPARE(told.first(),
                  QStringLiteral("2 episodios vistos de A movidos a la Papelera · 0 KB"));
         QVERIFY(!QFile::exists(paths[0]) && !QFile::exists(paths[1]) && QFile::exists(paths[2]));
-        // Without its disk, it can still be undone afterwards.
-        QSignalSpy kept(view.get(), &app::DownloadsView::undoKept);
+        // Without its disk, it waits for it.
         f.library->setWhereabouts({.of = [](const QString&) { return library::FileState::Away; }});
         view->undo();
-        QCOMPARE(kept.size(), 1);
-        QCOMPARE(kept.first().first().toString(), told.first());
+        QCOMPARE(f.library->undos().last(),
+                 (library::WaitingUndos::Waiting{.text = told.first(),
+                                                 .why = library::FileState::Away}));
         QVERIFY(!QFile::exists(paths[0]) && !QFile::exists(paths[1]));
         f.library->setWhereabouts({});
-        view->undo();
+        f.library->undos().lookAgain();
+        QVERIFY(!f.library->undos().last());
         QVERIFY(QFile::exists(paths[0]) && QFile::exists(paths[1]));
         COMPARE_LIBRARY(files(), before);
         view->setWindowShown(false);

@@ -366,8 +366,22 @@ AppController::AppController(AppPaths paths, QObject* parent)
         [this] { return settings_->downloads(); });
     library_->setWhereabouts(
         downloads::whereabouts([this]() -> downloads::KnownDisks& { return downloads_->disks(); }));
-    connect(settings_.get(), &AppSettings::downloadDirectoryChosen, this,
-            [this] { downloads_->useDisk(settings_->downloadDirectory(), true); });
+    connect(settings_.get(), &AppSettings::downloadDirectoryChosen, this, [this] {
+        const auto folder = settings_->downloadDirectory();
+        library_->ask({.who = this,
+                       .what = QStringLiteral("chosen folder"),
+                       .paths = {.folders = {folder}},
+                       .act = [this, folder] { downloads_->useDisk(folder, true); },
+                       .asked = true});
+    });
+    connect(&downloads_->disks().requests(), &library::DiskRequests::awaited, this,
+            &AppController::diskAwaited);
+    auto& undos = library_->undos();
+    connect(&undos, &library::WaitingUndos::delayed, this, &AppController::undoDelayed);
+    connect(&undos, &library::WaitingUndos::lastChanged, this, &AppController::undoWaitingChanged);
+    connect(&undos, &library::WaitingUndos::undone, this, &AppController::undone);
+    connect(&downloads_->disks(), &downloads::KnownDisks::changed, &undos,
+            &library::WaitingUndos::lookAgain);
     // After what who wanted the file says, which is the same: with the way out.
     connect(
         library_.get(), &library::LibraryService::replaced, this,
@@ -1109,6 +1123,18 @@ void AppController::withdraw(const QString& tag) {
 
 void AppController::notifyNewEpisodes(const QString& slug, const QList<double>& numbers) {
     const auto entry = library_repository_->entry(slug);
+    if (!entry || !*entry || !(*entry)->autoDownload) {
+        tellNewEpisodes(slug, numbers);
+        return;
+    }
+    library_->ask({.who = this, // adding asks for the folder of the downloads
+                   .line = QStringLiteral("download"),
+                   .paths = {.folders = {settings_->downloadDirectory()}},
+                   .act = [this, slug, numbers] { tellNewEpisodes(slug, numbers); }});
+}
+
+void AppController::tellNewEpisodes(const QString& slug, const QList<double>& numbers) {
+    const auto entry = library_repository_->entry(slug);
     if (!entry || !*entry || numbers.isEmpty()) {
         return;
     }
@@ -1182,6 +1208,18 @@ void AppController::openNotice(const QString& target) {
         return;
     }
     notice_opened_ = true;
+    QStringList files;
+    for (const auto& slug : NoticeActions::worksOf(target)) {
+        files += library_repository_->filesOf(slug).value_or(QStringList());
+    }
+    library_->ask({.who = this,
+                   .paths = {.files = files, .folders = {settings_->downloadDirectory()}},
+                   .stands = [this] { return !quitting_; },
+                   .act = [this, target] { runNotice(target); },
+                   .asked = true});
+}
+
+void AppController::runNotice(const QString& target) {
     const auto open_page = [this](int page) {
         emit showRequested();
         emit pageRequested(page);
@@ -1252,9 +1290,17 @@ void AppController::continueWatching(const QString& slug) {
     const auto number = *anime.resumeNumber;
     const auto episode = library_repository_->episode(slug, number);
     if (episode && *episode && library_repository_->hasFile(**episode)) {
-        if (const auto started = play(anime, **episode); !started) {
-            emit message(display::storageError(started.error()), true);
-        }
+        library_->ask({.who = player_.get(), // AnimeView::play
+                       .what = QStringLiteral("play"),
+                       .paths = {.files = {(*episode)->filePath}},
+                       .stands = [self = QPointer(this)] { return !self.isNull(); },
+                       .act =
+                           [this, anime, episode = **episode] {
+                               if (const auto started = play(anime, episode); !started) {
+                                   emit message(display::storageError(started.error()), true);
+                               }
+                           },
+                       .asked = true});
         return;
     }
     library_model_->bring(anime);
@@ -1395,6 +1441,7 @@ void AppController::quit() {
         QCoreApplication::quit();
         return;
     }
+    downloads_->disks().requests().drop();
     downloads_->shutdown([this] {
         // The updater replaces the files AnimeHub would be starting from.
         if (update_service_ && !restarting_) {
@@ -1416,9 +1463,29 @@ void AppController::changeDownloadFolder(const QString& folder) {
 }
 
 void AppController::openDownloadFolder() {
-    if (const auto why = showDownloadFolder(); !why.isEmpty()) {
-        emit message(why, true);
-    }
+    library_->ask({.who = this,
+                   .what = QStringLiteral("show"),
+                   .paths = {.folders = {settings_->downloadDirectory()}},
+                   .act =
+                       [this] {
+                           if (const auto why = showDownloadFolder(); !why.isEmpty()) {
+                               emit message(why, true);
+                           }
+                       },
+                   .asked = true});
+}
+
+QString AppController::undoWaiting() const {
+    const auto last = library_->undos().last();
+    return last ? display::undoWaits(last->why, last->text) : QString();
+}
+
+void AppController::tryUndoWaiting() {
+    library_->undos().tryLast();
+}
+
+void AppController::giveUpUndoWaiting() {
+    library_->undos().giveUpLast();
 }
 
 QString AppController::showDownloadFolder() {

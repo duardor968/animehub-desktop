@@ -7,6 +7,7 @@
 #include "downloads/aria2.h"
 #include "http_test_server.h"
 #include "library_dump.h"
+#include "patient.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -915,6 +916,39 @@ private slots:
         f.library->announce(QStringLiteral("a"));
         QCOMPARE(f.view->downloadFolder(), QDir::toNativeSeparators(kept));
         QVERIFY(f.view->hasFolder());
+    }
+
+    // Told as the library has it, and again once its disk says that the folder is gone from it.
+    // What another anime was asked for says nothing of this one.
+    void folderIsToldAgainWhenItsDiskAnswers() {
+        testing::SleepingDisk disk;
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        const auto gone = f.root.filePath(QStringLiteral("Anime/a"));
+        QVERIFY(f.repo->setEpisodeFile(QStringLiteral("a"), 1, gone + QStringLiteral("/1.mkv"), 1));
+        f.library->setWhereabouts(disk.whereabouts());
+        disk.sleep();
+        f.show();
+        QCOMPARE(f.view->downloadFolder(), QDir::toNativeSeparators(gone));
+        QVERIFY(!f.view->hasFolder());
+        QTest::qWait(20);
+        QSignalSpy folder_spy(f.view.get(), &AnimeView::downloadFolderChanged);
+        disk.wake();
+        QTRY_COMPARE(folder_spy.size(), 1);
+        const auto now = f.root.filePath(QStringLiteral("Anime/Anime"));
+        QCOMPARE(f.view->downloadFolder(), QDir::toNativeSeparators(now));
+        QVERIFY(!f.view->hasFolder());
+        QVERIFY(QDir().mkpath(gone));
+        QVERIFY(f.view->hasFolder()); // the first time it is asked
+
+        disk.sleep();
+        QVERIFY(f.view->hasFolder()); // as it was
+        f.view->open(QStringLiteral("b"));
+        QVERIFY(!f.view->hasFolder());
+        disk.wake();
+        util::pool().waitForDone();
+        QTest::qWait(20);
+        QVERIFY(!f.view->hasFolder());
     }
 
     // One episode is named, several are counted; the bar's figures say only what applies, and a

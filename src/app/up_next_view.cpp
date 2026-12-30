@@ -588,6 +588,29 @@ void UpNextView::playFrom(int row) {
 
 // From `first`, or from the next one that can be played (`skipping`), with all that can after it.
 void UpNextView::playRows(int first, bool skipping) {
+    if (first >= rows_.size()) {
+        return;
+    }
+    QStringList files;
+    for (const auto& row : std::as_const(rows_)) {
+        files += row.episode.files;
+    }
+    library_.ask({.who = &player_, // AnimeView::play
+                  .what = QStringLiteral("play"),
+                  .paths = {.files = files},
+                  .stands = [self = QPointer(this)] { return !self.isNull(); },
+                  .act =
+                      [this, from = rows_.at(first).episode.key, skipping] {
+                          // It may have been moved, or have left the list.
+                          const auto row = skipping ? 0 : find(from);
+                          if (row >= 0 && row < rows_.size()) {
+                              playNow(row, skipping);
+                          }
+                      },
+                  .asked = true});
+}
+
+void UpNextView::playNow(int first, bool skipping) {
     applyChanges(); // the minute each one was left at, as it is now
     std::optional<playback::PlayRequest> request;
     QList<playback::PlaylistItem> then;

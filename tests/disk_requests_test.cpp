@@ -324,6 +324,21 @@ private slots:
         QCOMPARE(done_, (QStringList{u"one"_s, u"more"_s}));
     }
 
+    // AnimeHub closes: what waits is not done, and nobody is told that it waits.
+    void whatWaitsIsDropped() {
+        QSignalSpy awaited(requests_.get(), &DiskRequests::awaited);
+        disks_->sleep(u"a"_s);
+        auto one = request(u"one"_s);
+        one.asked = true;
+        requests_->ask(one);
+        QTRY_COMPARE(awaited.size(), 1);
+        requests_->drop();
+        QCOMPARE(awaited.size(), 2);
+        disks_->wake(u"a"_s);
+        turns();
+        QCOMPARE(done_, QStringList{});
+    }
+
     // The person is told that a disk is waited for only when it takes long, while there is
     // something of theirs that waits.
     void thePersonIsTold() {

@@ -4,6 +4,7 @@
 #include "api/api_client.h"
 #include "library_repository.h"
 #include "platform/trash.h"
+#include "waiting_undos.h"
 #include "whereabouts.h"
 
 #include <QDateTime>
@@ -289,6 +290,13 @@ public:
     [[nodiscard]] Whereabouts::Ask asker() const;
     // Why the first of `files` that is not on its disk is not, if there is one.
     [[nodiscard]] std::optional<FileState> awayOf(const QStringList& files) const;
+    // Does something once the disks it needs answer, so that the window does not wait for them:
+    // DiskRequests::ask. At once when nobody knows the disks.
+    bool ask(DiskRequests::Request request);
+    // What brings files back from the bin.
+    [[nodiscard]] WaitingUndos& undos() {
+        return undos_;
+    }
     // Something outside the service (playback, a finished download) changed this anime.
     void announce(const QString& slug);
     // A download brought `file`, which may be one that was not there.
@@ -403,6 +411,8 @@ private:
     // Whether it is another answer than before.
     bool setAbsent(const FileStates& absent);
     void forgetAbsence(const QString& path);
+    // stateOf() for what is about to move the file.
+    [[nodiscard]] FileState stateNow(const QString& path) const;
     Stored<Trashed> trash(const QString& slug,
                           const std::function<bool(const EpisodeRecord&)>& chosen,
                           bool skip_shared = false);
@@ -419,6 +429,7 @@ private:
     Disk disk_;
     std::function<QString()> download_directory_;
     Whereabouts whereabouts_;
+    WaitingUndos undos_{*this};
     FileStates absent_;
     MaintenancePolicy policy_;
     RelationPolicy relation_policy_;

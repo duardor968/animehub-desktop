@@ -224,28 +224,21 @@ QString pathKey(const QString& path) {
 }
 
 template <typename Episode>
-void applyBestLocation(const QList<EpisodeLocation>& locations, const QSet<QString>& away,
+void applyBestLocation(const QList<EpisodeLocation>& locations, const QSet<QString>& absent,
                        Episode& episode) {
     episode.filePath.clear();
     episode.fileSize = 0;
     if (locations.isEmpty()) {
         return;
     }
-    if (locations.size() == 1) {
-        episode.filePath = locations.first().path;
-        episode.fileSize = locations.first().size;
-        return;
-    }
-    // Multiple stored copies for one episode: prefer an existing file on disk, else the first.
-    episode.filePath = locations.first().path;
-    episode.fileSize = locations.first().size;
-    for (const auto& location : locations) {
-        if (!away.contains(location.path) && QFileInfo::exists(location.path)) {
-            episode.filePath = location.path;
-            episode.fileSize = location.size;
-            return;
-        }
-    }
+    // Several stored copies of one episode: the first one that was not missed, and no disk is
+    // asked here, for one may take seconds to answer.
+    const auto there = std::ranges::find_if(locations, [&absent](const EpisodeLocation& location) {
+        return !absent.contains(location.path);
+    });
+    const auto& best = there != locations.end() ? *there : locations.first();
+    episode.filePath = best.path;
+    episode.fileSize = best.size;
 }
 
 } // namespace
@@ -594,12 +587,10 @@ Stored<std::optional<AnimeRecord>> LibraryRepository::anime(const QString& slug)
 
 Stored<void> LibraryRepository::setAbsent(const FileStates& absent) {
     QSet<QString> lost;
-    away_.clear();
+    absent_ = QSet<QString>(absent.keyBegin(), absent.keyEnd());
     for (const auto& [path, state] : absent.asKeyValueRange()) {
         if (state == FileState::Lost) {
             lost.insert(path);
-        } else if (isAway(state)) {
-            away_.insert(path);
         }
     }
     if (lost == lost_) {
@@ -1058,6 +1049,21 @@ Stored<QList<StoredFile>> LibraryRepository::queryStoredFiles(const QString& pre
     return files;
 }
 
+Stored<QStringList> LibraryRepository::filesOf(const QString& slug) const {
+    auto query = database_.run(
+        QStringLiteral("SELECT DISTINCT f.path FROM episode_file e JOIN media_file f ON f.id = "
+                       "e.file_id WHERE e.slug = ?"),
+        {slug});
+    if (!query) {
+        return std::unexpected(query.error());
+    }
+    QStringList files;
+    while (query->next()) {
+        files.append(query->value(0).toString());
+    }
+    return files;
+}
+
 Stored<QList<StoredFile>> LibraryRepository::storedFiles() const {
     return queryStoredFiles({}, {});
 }
@@ -1218,7 +1224,7 @@ Stored<QList<EpisodeRecord>> LibraryRepository::episodes(const QString& slug) co
             ++file_index;
         }
         if (file_index < grouped_files.size() && grouped_files[file_index].first == record.number) {
-            applyBestLocation(grouped_files[file_index].second, away_, record);
+            applyBestLocation(grouped_files[file_index].second, absent_, record);
         } else {
             record.filePath.clear();
             record.fileSize = 0;
@@ -1270,7 +1276,7 @@ LibraryRepository::episodeStates(const QStringList& slugs) const {
         }
         for (auto& episode : *work) {
             if (const auto own = stored.constFind(episode.number); own != stored.cend()) {
-                applyBestLocation(*own, away_, episode);
+                applyBestLocation(*own, absent_, episode);
             }
         }
     }
@@ -2348,7 +2354,7 @@ Stored<void> LibraryRepository::selectBestFile(const QString& slug, EpisodeRecor
     auto locations = episodeLocations(slug, episode.number);
     if (!locations)
         return std::unexpected(locations.error());
-    applyBestLocation(*locations, away_, episode);
+    applyBestLocation(*locations, absent_, episode);
     return {};
 }
 

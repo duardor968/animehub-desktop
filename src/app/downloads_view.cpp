@@ -2664,30 +2664,31 @@ void DownloadsView::moveEpisode(qint64 id, Move where) {
     reorderNow();
 }
 
-void DownloadsView::useDisk(const QStringList& folders) {
-    if (!manager_.useDisks(folders)) { // it may have gone meanwhile
+void DownloadsView::useDisk(const QStringList& files, const QStringList& targets) {
+    manager_.useDisks(files, targets, this, [this] { // it went meanwhile
         emit message(display::absence(library::FileState::Away), true);
-    }
+    });
 }
 
 void DownloadsView::useDiskOf(const QString& file) {
-    useDisk({downloads::KnownDisks::homeOf(file)});
+    useDisk({file}, {});
 }
 
 void DownloadsView::fixProblem(const QString& slug, const QString& action) {
     if (action == u"disk") {
         const auto episodes = info(slug).episodes;
-        QStringList folders;
+        QStringList files;
+        QStringList targets;
         for (const auto& task : tasksOf({slug})) {
             const auto file = episodes.value(task.number).filePath;
             if (task.waitsForAnotherDisk()) {
-                folders.append(QFileInfo(task.targetPath).absolutePath());
+                targets.append(task.targetPath);
             } else if (task.state == TaskState::Completed &&
                        library_.absence(file) == library::FileState::Replaced) {
-                folders.append(downloads::KnownDisks::homeOf(file));
+                files.append(file);
             }
         }
-        useDisk(folders);
+        useDisk(files, targets);
         return;
     }
     QList<qint64> ids;
@@ -2824,6 +2825,26 @@ void DownloadsView::trashSeries(const QString& slug) {
 }
 
 void DownloadsView::trashEpisodes(const QList<qint64>& ids) {
+    QSet<QString> works;
+    QStringList named;
+    for (const auto id : ids) {
+        if (const auto task = manager_.task(id)) {
+            works.insert(task->slug);
+        }
+        named.append(QString::number(id));
+    }
+    QStringList files;
+    for (const auto& slug : std::as_const(works)) {
+        files += library_.repository().filesOf(slug).value_or(QStringList());
+    }
+    library_.ask({.who = this,
+                  .what = QStringLiteral("trash ") + named.join(u','),
+                  .paths = {.files = files},
+                  .act = [this, ids] { trashNow(ids); },
+                  .asked = true});
+}
+
+void DownloadsView::trashNow(const QList<qint64>& ids) {
     QStringList slugs;
     QHash<QString, QList<Task>> finished;
     for (const auto id : ids) {
@@ -2920,31 +2941,27 @@ void DownloadsView::trashEpisodes(const QList<qint64>& ids) {
             manager_.putBack(listed);
             if (!problem.isEmpty()) {
                 emit message(QStringLiteral("No se pudo guardar el cambio: ") + problem, true);
-                return;
+                return false;
             }
-            sayMissingInBin(missing);
+            return sayMissingInBin(missing);
         });
     };
     emit undoable(text);
 }
 
 void DownloadsView::bringBack(const QString& text, const QList<library::TrashedFile>& files,
-                              const std::function<void()>& back) {
-    if (const auto away = library_.awayOf(library::pathsOf(files))) {
-        undo_ = [this, text, files, back] { bringBack(text, files, back); };
-        emit undoKept(text);
-        emit message(display::absence(*away), true);
-    } else {
-        back();
-    }
+                              std::function<bool()> back) {
+    library_.undos().bringBack(
+        {.who = this, .text = text, .files = library::pathsOf(files), .back = std::move(back)});
 }
 
-void DownloadsView::sayMissingInBin(qsizetype missing) {
+bool DownloadsView::sayMissingInBin(qsizetype missing) {
     if (missing > 0) {
         emit message(count(missing, QStringLiteral("Un archivo ya no está en la Papelera."),
                            QStringLiteral("%1 archivos ya no están en la Papelera.")),
                      true);
     }
+    return missing <= 0;
 }
 
 void DownloadsView::setKeepAhead(downloads::KeepAhead& keep_ahead) {
@@ -3000,18 +3017,20 @@ void DownloadsView::tellBinned() {
         }
         bringBack(text, files, [this, told] {
             qsizetype missing = 0;
+            bool whole = true;
             for (const auto& binned : told) {
                 const auto restored = keep_ahead_->bringBack(binned);
                 if (!restored) {
                     emit message(QStringLiteral("No se pudo guardar el cambio: ") +
                                      display::storageError(restored.error().message),
                                  true);
+                    whole = false;
                     continue;
                 }
                 missing += library::filesIn(binned.files) - *restored;
             }
             lookAgain();
-            sayMissingInBin(missing);
+            return sayMissingInBin(missing) && whole;
         });
     };
     emit undoable(text);
@@ -3070,23 +3089,40 @@ void DownloadsView::openSeriesFolder(const QString& slug) {
         return;
     }
     const auto& episodes = info(slug).episodes;
-    const auto there = std::ranges::find_if(tasks, [&](const Task& task) {
-        return library::isThere(stateOf(episodes.value(task.number).filePath));
-    });
-    const auto folder = there == tasks.end()
-                            ? folderOf(tasks)
-                            : QFileInfo(episodes.value(there->number).filePath).absolutePath();
-    auto& disks = manager_.disks();
-    disks.lookAgain();
-    const auto state = disks.folder(
-        folder.isEmpty() ? QFileInfo(tasks.first().targetPath).absolutePath() : folder);
-    if (library::isAway(state) || !QFileInfo(folder).isDir()) {
-        emit message(display::folderAbsence(state), true);
-    } else if (shell_.open) {
-        shell_.open(folder);
-    } else {
-        shell::open(folder);
+    QStringList files;
+    QStringList folders;
+    for (const auto& task : tasks) {
+        if (const auto file = episodes.value(task.number).filePath;
+            library::isThere(stateOf(file))) {
+            files.append(file);
+        }
+        folders.append(QFileInfo(task.targetPath).absolutePath());
     }
+    folders.removeDuplicates();
+    library_.ask(
+        {.who = this,
+         .what = QStringLiteral("show"),
+         .paths = {.files = files, .folders = folders},
+         .act =
+             [this, tasks, files, folders] {
+                 auto& disks = manager_.disks();
+                 disks.lookAgain();
+                 // One whose video is there now goes before.
+                 const auto there = std::ranges::find_if(files, [&disks](const QString& file) {
+                     return library::isThere(disks.file(file));
+                 });
+                 const auto folder =
+                     there != files.end() ? QFileInfo(*there).absolutePath() : folderOf(tasks);
+                 const auto state = disks.folder(folder.isEmpty() ? folders.first() : folder);
+                 if (library::isAway(state) || !QFileInfo(folder).isDir()) {
+                     emit message(display::folderAbsence(state), true);
+                 } else if (shell_.open) {
+                     shell_.open(folder);
+                 } else {
+                     shell::open(folder);
+                 }
+             },
+         .asked = true});
 }
 
 QList<QUrl> DownloadsView::files(const QString& slug, qint64 only) const {
@@ -3148,17 +3184,27 @@ void DownloadsView::playEpisode(const QString& slug, double number, const QStrin
         return;
     }
     const auto& record = **episode;
-    const auto started =
-        player_.play({.slug = slug,
-                      .number = number,
-                      .filePath = record.filePath,
-                      .title = title + QStringLiteral(" · ") + display::episode(number),
-                      .startMs = record.positionMs});
-    if (!started) {
-        emit message(display::notPlayed(library_.missed(record.filePath), started.error()), true);
-        return;
-    }
-    follow(slug);
+    const playback::PlayRequest request{.slug = slug,
+                                        .number = number,
+                                        .filePath = record.filePath,
+                                        .title = title + QStringLiteral(" · ") +
+                                                 display::episode(number),
+                                        .startMs = record.positionMs};
+    library_.ask({.who = &player_, // AnimeView::play
+                  .what = QStringLiteral("play"),
+                  .paths = {.files = {request.filePath}},
+                  .stands = [self = QPointer(this)] { return !self.isNull(); },
+                  .act =
+                      [this, request] {
+                          if (const auto started = player_.play(request); !started) {
+                              emit message(display::notPlayed(library_.missed(request.filePath),
+                                                              started.error()),
+                                           true);
+                              return;
+                          }
+                          follow(request.slug);
+                      },
+                  .asked = true});
 }
 
 // Playing or downloading a work saved for later starts it.
@@ -3176,13 +3222,20 @@ void DownloadsView::showFile(qint64 id) {
     if (!task) {
         return;
     }
-    if (const auto state = library_.missed(task->targetPath); !library::isThere(state)) {
-        emit message(display::absence(state), true);
-    } else if (shell_.reveal) {
-        shell_.reveal(task->targetPath);
-    } else {
-        shell::reveal(task->targetPath);
-    }
+    library_.ask({.who = this,
+                  .what = QStringLiteral("show"),
+                  .paths = {.files = {task->targetPath}},
+                  .act =
+                      [this, file = task->targetPath] {
+                          if (const auto state = library_.missed(file); !library::isThere(state)) {
+                              emit message(display::absence(state), true);
+                          } else if (shell_.reveal) {
+                              shell_.reveal(file);
+                          } else {
+                              shell::reveal(file);
+                          }
+                      },
+                  .asked = true});
 }
 
 } // namespace animehub::app

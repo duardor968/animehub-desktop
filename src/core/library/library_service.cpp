@@ -646,7 +646,7 @@ Stored<Trashed> LibraryService::trash(const QString& slug, const NameSakes& name
                 continue;
             const QFileInfo file(location.path);
             // Only what is there on its own disk goes, and only what was deleted is forgotten.
-            const auto state = stateOf(location.path);
+            const auto state = stateNow(location.path);
             if (state != FileState::Here && state != FileState::Deleted) {
                 if (state != FileState::Lost) {
                     ++trashed.failed;
@@ -726,12 +726,27 @@ FileState LibraryService::stateOf(const QString& path) const {
     return whereabouts_.of ? whereabouts_.of(path) : onAnyDisk(path);
 }
 
+FileState LibraryService::stateNow(const QString& path) const {
+    return whereabouts_.now ? whereabouts_.now(path) : stateOf(path);
+}
+
+bool LibraryService::ask(DiskRequests::Request request) {
+    if (whereabouts_.ask) {
+        return whereabouts_.ask(std::move(request));
+    }
+    if (!request.stands || request.stands()) {
+        request.act();
+    }
+    return true;
+}
+
 Whereabouts::Ask LibraryService::asker() const {
     return whereabouts_.asker ? whereabouts_.asker() : onAnyDisk;
 }
 
 Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile>& files) {
-    if (awayOf(pathsOf(files))) {
+    if (std::ranges::any_of(
+            files, [this](const TrashedFile& file) { return isAway(stateNow(file.path)); })) {
         // They would come back to whatever has the place of their disk.
         return std::unexpected(
             storage::StorageError{QStringLiteral("the disk of the files is not there")});
@@ -743,8 +758,14 @@ Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile
         if (!restored_paths.contains(file.path)) {
             // Its folder may have gone with its last file.
             QDir().mkpath(QFileInfo(file.path).absolutePath());
-            if (!disk_.restoreFromTrash(file.trashPath, file.path))
+            if (!disk_.restoreFromTrash(file.trashPath, file.path)) {
+                const auto known = repository_.storedFile(file.path);
+                if (known && *known && stateNow(file.path) == FileState::Here) {
+                    restored_paths.insert(file.path); // it is back already, by another way
+                    ++restored;
+                }
                 continue;
+            }
             restored_paths.insert(file.path);
             ++restored;
         }

@@ -331,7 +331,8 @@ public:
         return offline_ && problem_.isEmpty();
     }
     [[nodiscard]] QString savedSince() const;
-    [[nodiscard]] QString downloadFolder() const;
+    // As the library has it until its disk answers.
+    [[nodiscard]] QString downloadFolder();
     [[nodiscard]] EpisodeModel* episodes() {
         return &episodes_;
     }
@@ -398,7 +399,8 @@ public:
     Q_INVOKABLE void trashFile(double number);
     Q_INVOKABLE void trashWatched();
     Q_INVOKABLE void showFile(double number);
-    Q_INVOKABLE bool hasFolder() const;
+    // By its disk; what it said last while it does not answer.
+    Q_INVOKABLE bool hasFolder();
     Q_INVOKABLE void openFolder();
     Q_INVOKABLE void openTrailer();
     Q_INVOKABLE void openSource();
@@ -451,8 +453,6 @@ signals:
     void doneForGood();
     // What `undo` was to take back has been gone on with since: it stays.
     void undoDeclined();
-    // It waits for a disk that is not there, as message() says: undo() still takes it back.
-    void undoKept(const QString& text);
     // Something done here (a download, watching, a mark, the button) brought the anime into the
     // library.
     void addedToLibrary(const QString& slug, const QString& text);
@@ -516,7 +516,11 @@ private:
                  bool confirmed = false);
     [[nodiscard]] DownloadRequests::Work askedOf(const QList<double>& numbers);
     [[nodiscard]] const library::AnimeRecord& source() const;
-    [[nodiscard]] QString folderPath() const;
+    // `on_disk`: by the folders there are, which asks the disk.
+    [[nodiscard]] QString folderPath(bool on_disk) const;
+    void lookForFolder();
+    // The videos of the anime.
+    [[nodiscard]] QStringList files() const;
     [[nodiscard]] Summary summarize() const;
     // Seen to its end, with files that only take room: all of them can go.
     [[nodiscard]] bool canBeCleaned(const QSet<QString>& files) const;
@@ -552,18 +556,22 @@ private:
     void keepUndo(const QString& text, library::WorkChange change);
     // Into the library when it is not there yet, saying so; saved for later, it is followed.
     library::Stored<void> join();
+    // The same of the anime of now, for later: the page may be of another one by then.
+    [[nodiscard]] std::function<library::Stored<void>()> joining();
     // `act` leaves the chosen episodes in that state; `text` says it, with the way to undo it, when
     // any of them was not in it already.
     void mark(const QString& text, library::WatchState state, const QList<double>& chosen,
               const std::function<library::Stored<void>()>& act);
     [[nodiscard]] QList<double> everyNumber() const;
-    void offerRestore(const QString& text, QList<library::TrashedFile> files);
-    // Does `back`, which takes `files` out of the bin, if their disk is there: until then, what
-    // `text` told can still be undone.
+    // Whichever anime the page is of by the time its disk answers.
+    void trashNow(const QString& slug, const library::EpisodeRecord& episode, const QString& name);
+    void trashWatchedNow(const QString& slug, const QList<double>& watched, bool single);
+    void offerRestore(const QString& text, const QString& slug, QList<library::TrashedFile> files);
+    // WaitingUndos::bringBack of `files`.
     void bringBack(const QString& text, const QList<library::TrashedFile>& files,
-                   const std::function<void()>& back);
-    // Of `files` in the bin, those that did not come back.
-    void sayRestored(const library::Stored<int>& restored,
+                   std::function<bool()> back);
+    // Of `files` in the bin, those that did not come back; false when it says something.
+    bool sayRestored(const library::Stored<int>& restored,
                      const QList<library::TrashedFile>& files);
     // Says it when a change of the person's record (a mark, a score) brought it in.
     void announceJoined(bool was_in_library,
@@ -615,9 +623,10 @@ private:
     quint64 dirty_ = 0;          // the groups to read on the next notifyChanges()
     bool summary_stale_ = false; // the queue changed since: made again there
     bool tasks_stale_ = false;   // and one of its episodes left it
-    mutable QString folder_;     // downloadFolder, native separators
-    mutable bool folder_stale_ = true;
-    mutable int folder_reads_ = 0;
+    QString folder_;             // downloadFolder, native separators
+    bool folder_stale_ = true;
+    int folder_reads_ = 0;
+    bool folder_there_ = false;
     bool positioned_ = false;
     bool reading_ = false; // readLibrary() is reading the anime
     bool fetching_ = false;

@@ -98,6 +98,9 @@ class AppController final : public QObject {
     Q_PROPERTY(QString activity READ activity NOTIFY activityChanged FINAL)
     // What leaving does to the downloads in progress, in one line; empty without any.
     Q_PROPERTY(QString quitNote READ quitNote NOTIFY activityChanged FINAL)
+    // What is being undone and waits for a disk that is not there, as it is said; empty when
+    // nothing does. The last one, of several.
+    Q_PROPERTY(QString undoWaiting READ undoWaiting NOTIFY undoWaitingChanged FINAL)
     Q_PROPERTY(QString version READ version CONSTANT)
     Q_PROPERTY(QString qtVersion READ qtVersion CONSTANT)
     Q_PROPERTY(QString platformLabel READ platformLabel CONSTANT)
@@ -180,6 +183,7 @@ public:
         return activity_;
     }
     [[nodiscard]] QString quitNote() const;
+    [[nodiscard]] QString undoWaiting() const;
     [[nodiscard]] AnimeView* libraryAnime() {
         return library_anime_.get();
     }
@@ -237,6 +241,9 @@ public:
     // From now on, what is asked for goes there; what is in the one before stays, and it says so.
     Q_INVOKABLE void changeDownloadFolder(const QString& folder);
     Q_INVOKABLE void openDownloadFolder();
+    // Looks for the disk of that one now; or leaves what it was as it is.
+    Q_INVOKABLE void tryUndoWaiting();
+    Q_INVOKABLE void giveUpUndoWaiting();
     Q_INVOKABLE void openDataDirectory();
     Q_INVOKABLE QString diagnosticsText() const;
     Q_INVOKABLE void copyToClipboard(const QString& text);
@@ -259,6 +266,12 @@ signals:
     void message(const QString& text, bool problem);
     // The same, of a file with another disk in the place of its own: DownloadsView::useDiskOf().
     void diskOffered(const QString& text, const QString& file);
+    // What the person asked for waits for a disk that sleeps, or nothing does any more.
+    void diskAwaited(bool waits);
+    // What is being undone is not in this turn; and that it was, once it is.
+    void undoDelayed();
+    void undoWaitingChanged();
+    void undone(const QString& text);
 
 private:
     // Why it could not, or nothing.
@@ -266,6 +279,7 @@ private:
     void setupTray();
     void setupNotices();
     void notifyNewEpisodes(const QString& slug, const QList<double>& numbers);
+    void tellNewEpisodes(const QString& slug, const QList<double>& numbers);
     void notifyUpdate();
     void show(const platform::Notice& notice);
     void withdraw(const QString& tag);
@@ -273,6 +287,7 @@ private:
     void withdrawSeen();
     void useNotifier();
     void openNotice(const QString& target);
+    void runNotice(const QString& target);
     std::expected<void, QString> play(const library::LibraryEntry& anime,
                                       const library::EpisodeRecord& episode);
     // Playing or downloading a work saved for later starts it.

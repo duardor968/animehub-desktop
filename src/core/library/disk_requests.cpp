@@ -72,6 +72,11 @@ bool DiskRequests::waits(const QObject* who, const QString& what) const {
     });
 }
 
+void DiskRequests::drop() {
+    waiting_.clear();
+    tell();
+}
+
 // One that has not answered yet is not waited for twice.
 bool DiskRequests::patient(const Paths& paths) const {
     const auto folders = foldersOf(paths);

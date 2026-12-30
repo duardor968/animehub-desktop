@@ -5,6 +5,7 @@
 
 #include "support/library_dump.h"
 #include "support/library_test_support.h"
+#include "support/patient.h"
 
 #include <QDir>
 #include <QGuiApplication>
@@ -467,6 +468,29 @@ private slots:
             QCOMPARE(w.told.size(), 1);
         }
     }
+    // The question that waits for the disk is about what it says, whatever is asked for meanwhile;
+    // and each of those counts.
+    void aQuestionIsAboutWhatItSays() {
+        testing::SleepingDisk disk;
+        World w;
+        QVERIFY(w.open(false, Queue::Paused, 30));
+        w.f.service->setWhereabouts(disk.whereabouts());
+        disk.sleep();
+        w.page->downloadMissing();
+        w.page->open(kOne);
+        w.page->download(2);
+        w.page->download(1);
+        QCOMPARE(w.questions.size(), 0);
+        disk.wake();
+        QTRY_COMPARE(w.questions.size(), 1);
+        QTRY_VERIFY(w.line().endsWith(QStringLiteral("one 1 queued, one 2 queued")));
+        QVERIFY(w.questions.first().first().toString().contains(QStringLiteral("de Run")));
+        QVERIFY(!w.line().contains(QStringLiteral("run ")));
+        w.page->requests()->confirm();
+        QVERIFY(w.line().contains(QStringLiteral("run 30 queued")));
+        w.f.service->setWhereabouts({});
+    }
+
     void aRangeWasAskedAlready() {
         World w;
         QVERIFY(w.open(false, Queue::Running, 29));

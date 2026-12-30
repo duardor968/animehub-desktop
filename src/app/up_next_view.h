@@ -173,6 +173,7 @@ private:
     std::optional<bool> moveBack(library::UpNextBackup backup);
     void taken(const storage::Stored<library::UpNextBackup>& backup, const QString& text);
     void playRows(int first, bool skipping);
+    void playNow(int first, bool skipping);
     [[nodiscard]] DownloadRequests::Work askedOf(const library::UpNextEpisode& episode,
                                                  const QList<double>& numbers);
     bool report(const storage::Stored<void>& result);

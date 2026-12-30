@@ -105,6 +105,8 @@ struct App {
                              }
                              library.verifyFilesAsync();
                          });
+        QObject::connect(&f.manager->disks(), &downloads::KnownDisks::changed, &library.undos(),
+                         &library::WaitingUndos::lookAgain);
         QObject::connect(&f.manager->disks(), &downloads::KnownDisks::left, &library,
                          &library::LibraryService::verifyFilesAsync);
         for (const auto& slug : {kFrieren, kBebop, kDandadan}) {
@@ -1776,8 +1778,8 @@ private slots:
         QCOMPARE(app_->shown, QStringList{QFileInfo(video).absolutePath()});
     }
 
-    // Red zone: undone while its disk is out, nothing comes back to what has its place, and it can
-    // still be undone once it is in.
+    // Red zone: undone while its disk is out, nothing comes back to what has its place, and it does
+    // once it is in, whatever else was done and undone meanwhile.
     void anUndoWithoutItsDiskWaitsForThePerson_data() {
         QTest::addColumn<QString>("instead");
         QTest::addColumn<QString>("what");
@@ -1791,32 +1793,48 @@ private slots:
     void anUndoWithoutItsDiskWaitsForThePerson() {
         QFETCH(const QString, instead);
         QFETCH(const QString, what);
-        const auto why = wordsWith(instead) + u'.';
         const auto slug = what == u"a mark" ? kFrieren : kBebop;
         const auto path = pathOf(slug, 1);
         auto& page = *app_->pages[slug];
         QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
         const auto check = [&](auto& view, const std::function<void()>& act) {
             QSignalSpy undoable(&view, &std::remove_reference_t<decltype(view)>::undoable);
-            QSignalSpy still(&view, &std::remove_reference_t<decltype(view)>::undoKept);
+            auto& undos = app_->library.undos();
+            QSignalSpy delayed(&undos, &library::WaitingUndos::delayed);
+            QSignalSpy undone(&undos, &library::WaitingUndos::undone);
             act();
             QTRY_VERIFY(!QFile::exists(path));
             disk_->unplug(instead);
             const auto there = filesNow();
-            for (int times = 1; times <= 2; ++times) {
-                QCOMPARE(app_->says([&view] { view.undo(); }), why);
-                QCOMPARE(still.size(), times);
-                QVERIFY(
-                    undoable.last().first().toString().startsWith(still.last().first().toString()));
-            }
-            QCOMPARE(filesNow(), there);
-            disk_->plug();
+            const library::WaitingUndos::Waiting waiting{.text = undoable.last().first().toString(),
+                                                         .why = stateWith(instead)};
             QCOMPARE(app_->says([&view] { view.undo(); }), QString());
+            QCOMPARE(delayed.size(), 1);
+            QCOMPARE(undos.last(), waiting);
+            undos.tryLast();
+            view.undo(); // it is no longer its last change
+            QCOMPARE(undos.last(), waiting);
+            // Another one, and its way back, are another matter.
+            auto& other = *app_->pages[kDandadan];
+            const auto before = f_.library->episode(kDandadan, 2);
+            other.markWatched(2);
+            QCOMPARE((*f_.library->episode(kDandadan, 2))->state, library::WatchState::Watched);
+            other.undo();
+            QCOMPARE((*f_.library->episode(kDandadan, 2))->state, (*before)->state);
+            QCOMPARE(undos.last(), waiting);
+            QCOMPARE(filesNow(), there);
+            QCOMPARE(delayed.size(), 1);
+            QCOMPARE(undone.size(), 0);
+            disk_->plug();
+            QTRY_COMPARE_WITH_TIMEOUT(undone.size(), 1, kDownloadTestTimeout);
+            QCOMPARE(undone.first().first().toString(), waiting.text);
+            QVERIFY(!undos.last());
             QVERIFY(isThere(slug, 1));
             QCOMPARE(pathOf(slug, 1), path);
-            QCOMPARE(still.size(), 2);
             view.undo(); // nothing is left to undo
+            undos.tryLast();
             QVERIFY(isThere(slug, 1));
+            QCOMPARE(app_->said, QStringList{});
         };
         if (what == u"a series") {
             check(app_->downloads, [this] { app_->downloads.trashSeries(kBebop); });
@@ -1835,6 +1853,131 @@ private slots:
             QCOMPARE((*f_.library->episode(slug, 1))->state, library::WatchState::Unwatched);
         } else {
             check(page, [&page] { page.trashFile(1); });
+        }
+    }
+
+    // Several that wait: the last one is told, and each can be given up; what is, stays in the bin.
+    void anUndoThatWaitsCanBeGivenUp() {
+        auto& undos = app_->library.undos();
+        QStringList paths;
+        for (const auto& slug : {kBebop, kDandadan}) {
+            paths.append(pathOf(slug, 1));
+            app_->pages[slug]->trashFile(1);
+        }
+        disk_->unplug(u"another disk"_s);
+        QSignalSpy told(&undos, &library::WaitingUndos::lastChanged);
+        app_->pages[kDandadan]->undo();
+        app_->pages[kBebop]->undo();
+        QCOMPARE(told.size(), 1); // both say the same
+        undos.giveUpLast();       // that of Bebop
+        QVERIFY(undos.last());
+        disk_->plug();
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kDandadan, 1), kDownloadTestTimeout);
+        QTRY_VERIFY(!undos.last());
+        undos.giveUpLast();
+        QCOMPARE(told.size(), 2);
+        QVERIFY(!QFile::exists(paths.first()));
+        QVERIFY(QFile::exists(paths.last()));
+    }
+
+    // The video came back by itself, or by hand, before what was undone did it: there is nothing
+    // to say of it.
+    void whatIsBackAlreadyIsNotMissing() {
+        auto& page = *app_->pages[kBebop];
+        const auto path = pathOf(kBebop, 1);
+        page.trashFile(1);
+        QVERIFY(!QFile::exists(path));
+        FakeTransferEngine::writeBytes(path, "video");
+        QVERIFY(f_.library->setEpisodeFile(kBebop, 1, path, 5));
+        QCOMPARE(app_->says([&page] { page.undo(); }), QString());
+        page.trashFile(2);
+        QVERIFY(QFile::remove(
+            f_.root->filePath(u"bin-"_s + QFileInfo(path).fileName().replace(u"1"_s, u"2"_s))));
+        QCOMPARE(app_->says([&page] { page.undo(); }), u"Un archivo ya no está en la Papelera."_s);
+    }
+
+    // The window waits for no disk that sleeps, whatever is asked for, and nothing is lost nor
+    // done twice: each thing is done once it answers.
+    void whatIsAskedForWaitsForItsDisk_data() {
+        QTest::addColumn<QString>("what");
+        for (const auto* what :
+             {"play", "play of Descargas", "trash", "trash watched", "trash series", "show",
+              "show of Descargas", "folder", "folder of Descargas", "undo", "use the disk",
+              "use the disk of Descargas", "use the disk of Almacenamiento", "clean"}) {
+            QTest::newRow(what) << QString::fromLatin1(what);
+        }
+    }
+    void whatIsAskedForWaitsForItsDisk() {
+        QFETCH(const QString, what);
+        auto& page = *app_->pages[kBebop];
+        const auto path = pathOf(kBebop, 1);
+        const auto id = [this] { return f_.taskFor(kBebop, 1)->id; };
+        std::function<void()> act;
+        std::function<bool()> done = [this] { return !app_->shown.isEmpty(); };
+        if (what.startsWith(u"play")) {
+            act = [&] { what == u"play" ? page.play(1) : app_->downloads.play(id()); };
+            done = [this] { return app_->played.size() == 1; };
+        } else if (what.startsWith(u"trash")) {
+            if (what == u"trash watched") {
+                QVERIFY(app_->library.markWatched(kBebop, 1));
+                QTRY_COMPARE(page.episodes()->episode(1)->state, library::WatchState::Watched);
+            }
+            act = [&] {
+                what == u"trash"           ? page.trashFile(1)
+                : what == u"trash watched" ? page.trashWatched()
+                                           : app_->downloads.trashSeries(kBebop);
+                if (what == u"trash watched") { // the page goes on, and so does what is watched
+                    QVERIFY(app_->library.markWatched(kBebop, 2));
+                    page.open(kDandadan);
+                }
+            };
+            done = [&] { return !QFile::exists(path); };
+        } else if (what == u"show") {
+            act = [&page] { page.showFile(1); };
+        } else if (what == u"show of Descargas") {
+            act = [&] { app_->downloads.showFile(id()); };
+        } else if (what == u"folder") {
+            act = [&page] { page.openFolder(); };
+        } else if (what == u"folder of Descargas") {
+            act = [this] { app_->downloads.openSeriesFolder(kBebop); };
+        } else if (what == u"undo") {
+            page.trashFile(1);
+            QVERIFY(!QFile::exists(path));
+            act = [&page] { page.undo(); };
+            done = [&] { return isThere(kBebop, 1); };
+        } else if (what == u"clean") {
+            QVERIFY(app_->library.markWatched(kBebop, 1));
+            app_->storage.clean({kBebop});
+            app_->storage.confirm();
+            QTRY_VERIFY(!app_->storage.busy() && !QFile::exists(path));
+            act = [this] { app_->storage.undo(); };
+            done = [&] { return isThere(kBebop, 1); };
+        } else {
+            disk_->unplug(u"another disk"_s);
+            app_->library.verifyFilesAsync();
+            app_->storage.readDisk();
+            QTRY_COMPARE(app_->library.absence(path), FileState::Replaced);
+            QTRY_VERIFY(app_->storage.anotherDisk());
+            act = [&, what] {
+                what == u"use the disk"                ? page.useDisk()
+                : what == u"use the disk of Descargas" ? app_->downloads.useDiskOf(path)
+                                                       : app_->storage.useDisk();
+            };
+            done = [this] { return volumes().size() == 2; };
+        }
+        QSignalSpy awaited(&f_.manager->disks().requests(), &library::DiskRequests::awaited);
+        const auto there = filesNow();
+        disk_->hang();
+        act();
+        QTRY_COMPARE(awaited.size(), 1);
+        QVERIFY(!done());
+        QCOMPARE(filesNow(), there);
+        QCOMPARE(disk_->answer(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(done(), kDownloadTestTimeout);
+        QTRY_COMPARE(awaited.size(), 2);
+        QCOMPARE(app_->said, QStringList{});
+        if (what.startsWith(u"trash")) {
+            QCOMPARE(QFile::exists(pathOf(kBebop, 2)), what != u"trash series");
         }
     }
 

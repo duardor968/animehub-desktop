@@ -78,7 +78,7 @@ void DownloadRequests::ask(QList<Work> works, std::function<void()> then, bool c
         return;
     }
     const bool later = later_ && !starts;
-    confirmed_ = [this, works, held, starts, then = std::move(then)] {
+    const auto run = [this, works, held, starts, then = std::move(then)] {
         if (starts) {
             release(held, false, {}, works);
         } else {
@@ -89,25 +89,36 @@ void DownloadRequests::ask(QList<Work> works, std::function<void()> then, bool c
         }
     };
     if (confirmed || episodes < kConfirmFrom) {
-        confirm();
+        run();
         return;
     }
     const auto directory = downloads_.settings().directory;
-    const auto& first = works.first();
-    const auto one = works.size() == 1;
-    const auto folder = one ? library_.repository()
-                                  .workFolder(directory, first.slug, first.title)
-                                  .value_or(directory)
-                            : directory;
-    const auto what = display::episodes(episodes) +
-                      (one ? QStringLiteral(" de ") + shortTitle(first.title) : QString());
-    emit confirmationNeeded(
-        QStringLiteral("¿") + display::downloadLabel(later, what) + QLatin1Char('?'),
-        one ? QStringLiteral("Se guardarán en %1.").arg(QDir::toNativeSeparators(folder))
-            : QStringLiteral("De %1 animes, en %2.")
-                  .arg(display::count(works.size()))
-                  .arg(QDir::toNativeSeparators(folder)),
-        display::downloadLabel(later));
+    library_.ask(
+        {.who = this,
+         .what = QStringLiteral("question"),
+         .paths = {.folders = {directory}},
+         .act =
+             [this, run, works, episodes, later, directory] {
+                 confirmed_ = run;
+                 const auto& first = works.first();
+                 const auto one = works.size() == 1;
+                 const auto folder = one ? library_.repository()
+                                               .workFolder(directory, first.slug, first.title)
+                                               .value_or(directory)
+                                         : directory;
+                 const auto what =
+                     display::episodes(episodes) +
+                     (one ? QStringLiteral(" de ") + shortTitle(first.title) : QString());
+                 emit confirmationNeeded(QStringLiteral("¿") + display::downloadLabel(later, what) +
+                                             QLatin1Char('?'),
+                                         one ? QStringLiteral("Se guardarán en %1.")
+                                                   .arg(QDir::toNativeSeparators(folder))
+                                             : QStringLiteral("De %1 animes, en %2.")
+                                                   .arg(display::count(works.size()))
+                                                   .arg(QDir::toNativeSeparators(folder)),
+                                         display::downloadLabel(later));
+             },
+         .asked = true});
 }
 
 void DownloadRequests::confirm() {
@@ -117,6 +128,18 @@ void DownloadRequests::confirm() {
 }
 
 void DownloadRequests::add(const QList<Work>& works) {
+    QStringList files;
+    for (const auto& work : works) {
+        files += library_.repository().filesOf(work.slug).value_or(QStringList());
+    }
+    library_.ask({.who = this,
+                  .line = QStringLiteral("download"),
+                  .paths = {.files = files, .folders = {downloads_.settings().directory}},
+                  .act = [this, works] { addNow(works); },
+                  .asked = true});
+}
+
+void DownloadRequests::addNow(const QList<Work>& works) {
     Moved moved;
     for (const auto& work : works) {
         QHash<double, Task> before;

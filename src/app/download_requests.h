@@ -109,7 +109,8 @@ private:
     [[nodiscard]] bool pressedTwice(const QList<qint64>& ids) const;
     void release(const QList<qint64>& ids, bool force, const QString& left,
                  const QList<Work>& asked = {});
-    void add(const QList<Work>& works);
+    void add(const QList<Work>& works); // once their disks answer
+    void addNow(const QList<Work>& works);
     // Only what is in Descargas joins the library: a refused download leaves it as it was.
     void join(const Work& work, Moved& moved);
     // `missing` is what the disk lacks for the line with it, once that is known.
@@ -126,7 +127,7 @@ private:
     QSet<qint64> just_left_; // for later, at that time
     QElapsedTimer left_at_;
     int turn_ = 0; // one more with each notice and each undo: the disk answers for the last
-    std::function<void()> confirmed_;
+    std::function<void()> confirmed_; // what the last question is about
     std::function<bool()> undo_;
     std::function<void()> proceed_;
 };

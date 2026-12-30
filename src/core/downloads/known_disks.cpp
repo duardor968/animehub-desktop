@@ -841,11 +841,20 @@ library::Whereabouts whereabouts(std::function<KnownDisks&()> disks) {
                     disks().lookAgain();
                     return disks().file(path);
                 },
+            .now =
+                [disks](const QString& path) {
+                    disks().lookNow();
+                    return disks().file(path);
+                },
             .asker = [disks] { return disks().asker(); },
             .find =
                 [disks](const QStringList& paths,
                         std::function<void(const library::FileStates&)> then) {
                     return disks().find(paths, std::move(then));
+                },
+            .ask =
+                [disks](library::DiskRequests::Request request) {
+                    return disks().requests().ask(std::move(request));
                 }};
 }
 

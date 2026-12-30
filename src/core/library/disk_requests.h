@@ -63,6 +63,8 @@ public:
     // Whether it is done, in this same turn, or there was nothing to do; else, it waits.
     bool ask(Request request);
     [[nodiscard]] bool waits(const QObject* who, const QString& what) const;
+    // Nothing of what waits is done: AnimeHub closes.
+    void drop();
 
 signals:
     // Something the person asked for waits for a disk, or nothing does any more.

@@ -70,6 +70,18 @@ void NoticeActions::run(const QString& text) const {
     }
 }
 
+QStringList NoticeActions::worksOf(const QString& text) {
+    using Kind = NoticeTarget::Kind;
+    const auto target = NoticeTarget::parse(text).value_or(NoticeTarget{});
+    QStringList slugs;
+    if (target.kind == Kind::Play || target.kind == Kind::Download || target.kind == Kind::Reveal) {
+        for (const auto& item : target.items) {
+            slugs.append(item.slug);
+        }
+    }
+    return slugs;
+}
+
 void NoticeActions::play(const NoticeTarget::Episodes& item) const {
     const auto anime = found(host_.library.entry(item.slug));
     const auto episode = found(host_.library.episode(item.slug, item.numbers.first()));

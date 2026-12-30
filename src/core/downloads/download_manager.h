@@ -271,8 +271,10 @@ public:
     // from now on, by its button or because they have `chosen` the folder: what waits for it goes
     // on. False when there is none.
     bool useDisk(const QString& folder, bool chosen = false);
-    // Each of `folders`, by the button.
-    bool useDisks(QStringList folders);
+    // By the button, that of each of `files` and of the `targets` of downloads, once they answer;
+    // `gone` runs when there is none for one of them.
+    void useDisks(const QStringList& files, const QStringList& targets, QObject* who,
+                  std::function<void()> gone);
 
 signals:
     void loaded(); // the queue saved by the previous session is ready

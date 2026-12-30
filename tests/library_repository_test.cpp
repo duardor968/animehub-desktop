@@ -904,7 +904,13 @@ private slots:
         QVERIFY(repository_->setEpisodeFile(slug, 1, missing, 5));
         QVERIFY(repository_->setEpisodeFile(slug, 1, path, 5));
         QVERIFY(repository_->setEpisodeFile(slug, 2, path, 5));
+        // Reading asks no disk: until somebody looked, it is the first one.
+        QCOMPARE((*repository_->episode(slug, 1))->filePath, missing);
+        QVERIFY(repository_->setAbsent({{missing, FileState::Deleted}}));
         QCOMPARE((*repository_->episode(slug, 1))->filePath, path);
+        QCOMPARE(repository_->episodes(slug)->first().filePath, path);
+        QCOMPARE(repository_->episodeStates({slug})->value(slug).first().filePath, path);
+        QCOMPARE(repository_->filesOf(slug)->size(), 2);
         QCOMPARE((*repository_->entry(slug))->downloadedBytes, 10);
         QNetworkAccessManager network;
         api::ApiClient api(network, {.baseUrl = QUrl(QStringLiteral("http://127.0.0.1:9/"))});

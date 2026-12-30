@@ -534,6 +534,16 @@ ApplicationWindow {
             window.undoAnswered = true
             toast.show(text, problem)
         }
+        // What was just asked for needs a disk that sleeps: what comes of it takes its place.
+        function onDiskAwaited(waits) {
+            const text = "Esperando al disco…"
+            if (waits)
+                toast.stay(text, false)
+            else if (toast.staying && toast.text === text)
+                toast.hide()
+        }
+        function onUndoDelayed() { window.declined() }
+        function onUndone(text) { toast.show("Deshecho · " + text) }
         function onDiskOffered(text, file) {
             window.undoAnswered = true
             toast.show(text, true, "Usar este disco", () => window.app.downloads.useDiskOf(file))
@@ -596,6 +606,24 @@ ApplicationWindow {
         withdraw()
     }
 
+    // What waits for its disk to be undone has its notice whenever there is no other, apart from
+    // the last change: until it is done, or given up.
+    function sayUndoWaiting() {
+        const text = app.undoWaiting
+        if (text !== "" && !toast.shown)
+            toast.stay(text, true, "Cancelar", () => app.giveUpUndoWaiting())
+        else if (toast.staying && toast.actionText !== "" && toast.text !== text)
+            toast.hide()
+    }
+    Connections {
+        target: window.app
+        function onUndoWaitingChanged() { window.sayUndoWaiting() }
+    }
+    Connections {
+        target: toast
+        function onShownChanged() { if (!toast.shown) Qt.callLater(window.sayUndoWaiting) }
+    }
+
     // What a model tells the user: how something went, with the way to undo it or to open what was
     // added (watched, starred).
     component Voice: Connections {
@@ -622,7 +650,6 @@ ApplicationWindow {
             window.changed(model, text)
             window.withdraw()
         }
-        function onUndoKept(text) { window.changed(model, text) }
         function onDoneForGood() { window.doneForGood() }
         function onUndoDeclined() { window.declined() }
         function onAddedToLibrary(slug, text) {
@@ -815,8 +842,9 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.Find]; enabled: window.modalLayers === 0; onActivated: window.focusSearch() }
     Shortcut {
         sequences: [StandardKey.Undo]
-        enabled: window.lastChange !== null && window.modalLayers <= window.lastLayers
-        onActivated: window.undoLast()
+        enabled: window.lastChange !== null ? window.modalLayers <= window.lastLayers
+                                            : window.app.undoWaiting !== "" && window.modalLayers === 0
+        onActivated: window.lastChange !== null ? window.undoLast() : window.app.tryUndoWaiting()
     }
     Shortcut { sequence: "Ctrl+,"; enabled: window.modalLayers === 0; onActivated: window.settings().open() }
     // From a dialog too.

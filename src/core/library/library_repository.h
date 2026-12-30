@@ -286,13 +286,15 @@ public:
 
     // Where the files of the library that are not there are, until the next call. A lost one
     // (FileState::Lost) is as good as none: a LibraryEntry counts its episode among the missing
-    // ones. With two copies of an episode, the one that is there is its file.
+    // ones. With two copies of an episode, the first one that is not among them is its file.
     Stored<void> setAbsent(const FileStates& absent);
     // Whether the episode has a file that may be played, here or once its disk is back.
     [[nodiscard]] bool hasFile(const auto& episode) const {
         return !episode.filePath.isEmpty() && !lost_.contains(episode.filePath);
     }
 
+    // The videos of the work, with every copy of an episode.
+    [[nodiscard]] Stored<QStringList> filesOf(const QString& slug) const;
     // Every video on disk with the episodes it holds, or the one at `path` (nothing when unknown).
     [[nodiscard]] Stored<QList<StoredFile>> storedFiles() const;
     [[nodiscard]] Stored<std::optional<StoredFile>> storedFile(const QString& path) const;
@@ -384,7 +386,7 @@ private:
     UpNext up_next_;
     ChangeLog change_log_;
     QSet<QString> lost_;
-    QSet<QString> away_; // another copy of the episode goes before
+    QSet<QString> absent_; // another copy of the episode goes before
 };
 
 } // namespace animehub::library

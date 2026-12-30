@@ -223,6 +223,7 @@ private:
     void show(QList<Row> rows);
     void prepare(const std::function<bool(const QString& slug)>& chosen);
     void finished(const library::Cleanup& result);
+    void restoreNext();
     void restored(int count, int missing, const QString& error,
                   const QList<library::CleanedFile>& left);
     void keepUndo(QString text, QList<library::CleanedFile> files);
@@ -265,7 +266,8 @@ private:
         QString text;
         QList<library::CleanedFile> files;
     };
-    QList<Cleaned> cleaned_; // for undo(), the last one at the end
+    QList<Cleaned> cleaned_;                    // for undo(), the last one at the end
+    QList<QList<library::CleanedFile>> undone_; // to come back, one after another
     QTimer refresh_timer_;
 };
 

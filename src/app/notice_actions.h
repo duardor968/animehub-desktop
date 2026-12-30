@@ -52,6 +52,8 @@ public:
 
     // `target` as the notice keeps it (NoticeTarget::text()).
     void run(const QString& target) const;
+    // The works whose files it looks at.
+    [[nodiscard]] static QStringList worksOf(const QString& target);
 
 private:
     void play(const NoticeTarget::Episodes& item) const;
