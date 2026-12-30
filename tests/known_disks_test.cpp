@@ -315,6 +315,102 @@ private slots:
         QCOMPARE(disks.folder(place), FileState::Here);
     }
 
+    // What was found for whoever asked is what it reads: the thread of the window does not ask the
+    // disk again, but for what is about to change it, or when something else is known by then.
+    void whatWasFoundIsNotAskedForAgain() {
+        const auto series = f_.downloadsDir + u"/Frieren"_s;
+        const auto path = series + u"/01.mp4"_s;
+        const auto gone = series + u"/02.mp4"_s;
+        const auto elsewhere = f_.downloadsDir + u"/Bebop"_s;
+        FakeTransferEngine::writeBytes(path, "video");
+        QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, path, 5));
+        const auto window = std::make_shared<std::atomic<int>>(0);
+        const auto volume = std::make_shared<OneAtATime>(u"mine"_s);
+        KnownDisks disks(
+            *f_.database,
+            [window, volume, here = QThread::currentThread()](const QString&) -> platform::Volume {
+                *window += QThread::currentThread() == here ? 1 : 0;
+                return {.id = volume->get()};
+            },
+            std::chrono::hours(1), nullptr, untilAnswered());
+        disks.start(f_.downloadsDir);
+        QTRY_VERIFY(disks.ready());
+        disks.lookAgain();
+        *window = 0;
+        const auto ask = [&](const std::function<void()>& act) {
+            return disks.requests().ask({.who = this,
+                                         .paths = {.files = {path, gone}, .folders = {elsewhere}},
+                                         .act = act});
+        };
+        const auto asked = [&] { return window->exchange(0); };
+
+        int done = 0;
+        QVERIFY(ask([&] {
+            disks.lookAgain();
+            QCOMPARE(disks.file(path), FileState::Here);
+            QCOMPARE(disks.file(gone), FileState::Lost);
+            QCOMPARE(disks.folder(series), FileState::Here);
+            QCOMPARE(disks.folder(elsewhere), FileState::Deleted);
+            QCOMPARE(asked(), 0);
+            QVERIFY(QFile::rename(path, path + u"~"_s));
+            QCOMPARE(disks.file(path), FileState::Here);
+            QVERIFY(QFile::rename(path + u"~"_s, path));
+            // Another one asked by it leaves it as it was.
+            QVERIFY(ask([&] {
+                volume->set(u"other"_s);
+                QCOMPARE(disks.file(path), FileState::Here);
+                ++done;
+            }));
+            disks.lookAgain();
+            QCOMPARE(disks.file(path), FileState::Here);
+            QCOMPARE(asked(), 0);
+            // About to change a file: also for what goes on after it.
+            QVERIFY(ask([&] {
+                disks.lookNow();
+                QCOMPARE(disks.file(path), FileState::Replaced);
+                volume->set(u"mine"_s);
+                disks.lookAgain();
+                QCOMPARE(disks.file(path), FileState::Here);
+                QCOMPARE_GT(asked(), 0);
+                ++done;
+            }));
+            QCOMPARE(disks.file(path), FileState::Here);
+            QCOMPARE_GT(asked(), 0);
+            ++done;
+        }));
+        QCOMPARE(done, 3);
+        QCOMPARE(disks.file(path), FileState::Here);
+        QCOMPARE_GT(asked(), 0); // it was only for them
+    }
+
+    // The person says that another disk is the folder's too between a look and its answer.
+    void whatWasFoundWithLessIsAskedForAgain() {
+        const auto path = f_.downloadsDir + u"/Frieren/01.mp4"_s;
+        FakeTransferEngine::writeBytes(path, "video");
+        QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, path, 5));
+        const auto window = std::make_shared<std::atomic<int>>(0);
+        const auto volume = std::make_shared<OneAtATime>(u"mine"_s);
+        KnownDisks disks(
+            *f_.database,
+            [window, volume, here = QThread::currentThread()](const QString&) -> platform::Volume {
+                *window += QThread::currentThread() == here ? 1 : 0;
+                return {.id = volume->get()};
+            },
+            std::chrono::hours(1), nullptr, [](auto&, auto) { return false; });
+        disks.start(f_.downloadsDir);
+        QTRY_VERIFY(disks.ready());
+        volume->set(u"other"_s);
+        std::optional<FileState> state;
+        QVERIFY(!disks.requests().ask(
+            {.who = this, .paths = {.files = {path}}, .act = [&] { state = disks.file(path); }}));
+        util::pool().waitForDone(); // found, and not told yet
+        QVERIFY(disks.accept(f_.downloadsDir));
+        *window = 0;
+        QTRY_VERIFY(state);
+        QCOMPARE(*state, FileState::Here);
+        QCOMPARE_GT(window->load(), 0);
+    }
+
     // A series on a disk of its own, mounted inside the rest: put in place of the one outside, it
     // is not where the series was, and nothing in it was deleted. The person's word is for the
     // folder outside.

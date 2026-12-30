@@ -1,6 +1,7 @@
 #ifndef ANIMEHUB_CORE_DOWNLOADS_KNOWN_DISKS_H
 #define ANIMEHUB_CORE_DOWNLOADS_KNOWN_DISKS_H
 
+#include "library/disk_requests.h"
 #include "library/whereabouts.h"
 #include "platform/volume.h"
 #include "storage/database.h"
@@ -50,7 +51,7 @@ public:
     // `volume_of` is asked from any thread. What is away, lost or unknown is looked for again
     // every `interval`.
     KnownDisks(storage::Database& database, VolumeOf volume_of, std::chrono::milliseconds interval,
-               QObject* parent = nullptr);
+               QObject* parent = nullptr, library::DiskRequests::Patience patience = {});
 
     // Looks for the library's videos, off the interface's thread, with `directory` as the download
     // folder from now on.
@@ -83,9 +84,21 @@ public:
     [[nodiscard]] bool shareDisk(const QString& folder, const QString& other) const;
     // folder(), looked at now off the interface's thread: a disk may take its time to answer.
     void ask(const QString& folder, std::function<void(FileState)> then);
-    // Forgets what the last answers found of the disks: the first of a round of questions.
+    // Forgets what the last answers found of the disks: the first of a round of questions. What
+    // requests() found for whoever is asking now stays: it is of this moment.
     void lookAgain() {
+        if (!found_) {
+            seen_ = {};
+        }
+    }
+    // The same for what is about to change a file: it asks its disk itself, at that moment.
+    void lookNow() {
         seen_ = {};
+        found_ = false;
+    }
+    // What needs the disks and does not make the window wait for them.
+    [[nodiscard]] library::DiskRequests& requests() {
+        return requests_;
     }
     // The state of those of `paths` that are not Here, for `then`, off the interface's thread.
     // False before it is ready(): nobody is told.
@@ -148,8 +161,13 @@ private:
     };
     // One round of questions.
     struct Seen {
+        struct File {
+            FileState state = FileState::Unknown;
+            QString home; // homeOf() of it
+        };
         QHash<QString, Found> folders;
         QHash<QString, platform::Volume> volumes;
+        QHash<QString, File> files; // only of requests()
     };
     // A folder with videos of the library in it now.
     struct Sight {
@@ -184,6 +202,10 @@ private:
     };
 
     void load();
+    // For requests().
+    [[nodiscard]] library::DiskRequests::Look lookAt(const library::DiskRequests::Paths& paths);
+    // Runs `act` with what was found by what was `known`, if nothing else is by now.
+    void with(const Seen& seen, const Known& known, const std::function<void()>& act);
     // The library's files, those that left it when their disk did included.
     [[nodiscard]] std::optional<QStringList> files();
     void survey();
@@ -202,6 +224,7 @@ private:
     QSet<QString> saved_;  // the rows the database has
     bool unsaved_ = false; // there is more to write
     Seen seen_;            // since lookAgain()
+    bool found_ = false;   // by requests(), for what runs now
     bool loaded_ = false;
     bool started_ = false;
     bool surveying_ = false;
@@ -210,6 +233,7 @@ private:
     bool looking_ = false;
     bool telling_ = false; // left() is on its way
     QTimer timer_;
+    library::DiskRequests requests_;
 };
 
 // What the library asks of them; `disks` outlives it.

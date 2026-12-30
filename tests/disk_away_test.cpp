@@ -208,6 +208,7 @@ private slots:
         f_.init(false);
         disk_ = std::make_unique<FakeDisk>(f_.root->path());
         f_.volumeOf = disk_->volumeOf();
+        f_.diskPatience = disk_->patience();
         f_.downloadsDir = disk_->downloads();
         f_.serveMegaApi();
         for (const auto& slug : {kFrieren, kBebop, kDandadan}) {

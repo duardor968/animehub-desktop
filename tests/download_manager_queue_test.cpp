@@ -2891,6 +2891,7 @@ private:
     // The downloads go to `disk`, where the first episode of Frieren already is.
     void downloadTo(const FakeDisk& disk) {
         f_.volumeOf = disk.volumeOf();
+        f_.diskPatience = disk.patience();
         f_.downloadsDir = disk.downloads();
         f_.restart();
         f_.resolveTo(resolution({{"MEGA", megaUrl()}}));

@@ -2260,6 +2260,7 @@ private:
     void onDisk(const FakeDisk& disk) {
         keep_.reset();
         f_.volumeOf = disk.volumeOf();
+        f_.diskPatience = disk.patience();
         f_.downloadsDir = disk.downloads();
         restart();
     }

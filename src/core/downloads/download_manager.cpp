@@ -190,7 +190,8 @@ DownloadManager::DownloadManager(Services services, std::function<DownloadSettin
                                  QObject* parent)
     : QObject(parent), services_(std::move(services)), settings_(std::move(settings)),
       disks_(services_.repository.database(),
-             services_.volumeOf ? services_.volumeOf : platform::volumeOf, services_.diskInterval) {
+             services_.volumeOf ? services_.volumeOf : platform::volumeOf, services_.diskInterval,
+             nullptr, services_.diskPatience) {
     services_.freeSpace = [read = services_.freeSpace ? services_.freeSpace
                                                       : freeSpaceAt](const QString& folder) {
         const auto bytes = read(folder);

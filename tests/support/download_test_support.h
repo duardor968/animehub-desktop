@@ -4,6 +4,7 @@
 #include "downloads/download_manager.h"
 #include "fake_transfer_engine.h"
 #include "http_test_server.h"
+#include "patient.h"
 #include "util/file_names.h"
 
 #include <QCryptographicHash>
@@ -16,6 +17,7 @@
 #include <QMutex>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
+#include <QSemaphore>
 #include <QTcpServer>
 #include <QTemporaryDir>
 #include <QTest>
@@ -320,6 +322,20 @@ public:
         };
     }
 
+    // The window waits for it while it is awake, however long this computer takes, and not at all
+    // while it hangs.
+    [[nodiscard]] library::DiskRequests::Patience patience() const {
+        return [now = now_](QSemaphore& answered, std::chrono::nanoseconds) {
+            while (!answered.tryAcquire(1, 1)) {
+                const QMutexLocker lock(&now->mutex);
+                if (now->hangs && now->waiting > 0) {
+                    return false;
+                }
+            }
+            return true;
+        };
+    }
+
     // With `instead` "another disk", it has an empty download folder; with "an empty mount point",
     // what is there is the system's disk; with "nothing", there is not even that until somebody
     // makes it.
@@ -435,6 +451,7 @@ struct FakeDownloadFixture {
     std::function<qint64(const QString&)> freeSpace; // the disk's when empty
     std::function<void()> beforeStart;        // what the app makes on the queue before it is read
     downloads::KnownDisks::VolumeOf volumeOf; // the system's when empty
+    library::DiskRequests::Patience diskPatience = untilAnswered();
 
     void init(bool start_manager = true) {
         root = std::make_unique<QTemporaryDir>();
@@ -486,6 +503,7 @@ struct FakeDownloadFixture {
         freeSpace = {};
         beforeStart = {};
         volumeOf = {};
+        diskPatience = untilAnswered();
         if (start_manager) {
             makeManager();
         }
@@ -543,7 +561,8 @@ struct FakeDownloadFixture {
                 undoTime,
                 freeSpace,
                 volumeOf,
-                std::chrono::milliseconds(20)},
+                std::chrono::milliseconds(20),
+                diskPatience},
             [this] {
                 return downloads::DownloadSettings{.directory = downloadsDir,
                                                    .providers = providers,

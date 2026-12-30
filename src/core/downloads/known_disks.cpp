@@ -4,6 +4,7 @@
 #include "util/file_names.h"
 #include "util/in_pool.h"
 
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -310,8 +311,14 @@ QSet<QString> KnownDisks::Memory::rows() const {
 }
 
 KnownDisks::KnownDisks(storage::Database& database, VolumeOf volume_of,
-                       std::chrono::milliseconds interval, QObject* parent)
-    : QObject(parent), database_(database) {
+                       std::chrono::milliseconds interval, QObject* parent,
+                       library::DiskRequests::Patience patience)
+    : QObject(parent), database_(database),
+      requests_(
+          [this](const auto& paths) { return lookAt(paths); },
+          patience ? std::move(patience)
+                   : [](QSemaphore& answered,
+                        auto at_most) { return answered.tryAcquire(1, QDeadlineTimer(at_most)); }) {
     known_.volumeOf = std::move(volume_of);
     timer_.setInterval(interval);
     connect(&timer_, &QTimer::timeout, this, &KnownDisks::lookForChanges);
@@ -325,7 +332,7 @@ void KnownDisks::start(const QString& directory) {
     known_.directory = directory;
     known_.ready = false;
     started_ = true;
-    lookAgain();
+    lookNow();
     survey();
 }
 
@@ -365,12 +372,47 @@ void KnownDisks::ask(const QString& folder, std::function<void(FileState)> then)
 
 FileState KnownDisks::file(const QString& path) {
     load();
-    QString home;
-    const auto state = known_.file(path, seen_, &home);
-    if (state != FileState::Here && state != FileState::Deleted) {
-        miss(home);
+    auto file = seen_.files.value(keyOf(path));
+    if (file.home.isEmpty()) {
+        file.state = known_.file(path, seen_, &file.home);
     }
-    return state;
+    if (file.state != FileState::Here && file.state != FileState::Deleted) {
+        miss(file.home);
+    }
+    return file.state;
+}
+
+library::DiskRequests::Look KnownDisks::lookAt(const library::DiskRequests::Paths& paths) {
+    load();
+    return [this, known = known_, paths] {
+        Seen seen;
+        QHash<QString, Seen::File> files;
+        for (const auto& path : paths.files) {
+            auto& file = files[keyOf(path)];
+            file.state = known.file(path, seen, &file.home);
+        }
+        for (const auto& folder : paths.folders) {
+            static_cast<void>(known.look(folder, seen));
+        }
+        seen.files = std::move(files);
+        // Run by requests(), and so on this thread and while this is there.
+        return [this, known, seen = std::move(seen)](const std::function<void()>& act) {
+            with(seen, known, act);
+        };
+    };
+}
+
+void KnownDisks::with(const Seen& seen, const Known& known, const std::function<void()>& act) {
+    if (known.memory != known_.memory || known.ready != known_.ready ||
+        known.directory != known_.directory) {
+        act();
+        return;
+    }
+    const auto before = std::exchange(seen_, seen);
+    const bool found = std::exchange(found_, true);
+    act();
+    found_ = found && found_; // or `act` changed something
+    seen_ = found_ ? before : Seen{};
 }
 
 library::Whereabouts::Ask KnownDisks::asker() {
@@ -496,7 +538,7 @@ bool KnownDisks::find(const QStringList& paths,
 }
 
 bool KnownDisks::accept(const QString& folder) {
-    lookAgain();
+    lookNow();
     const auto state = this->folder(folder);
     // Unknown and there: one that does not say which one it is.
     const bool another = state == FileState::Replaced ||
@@ -511,7 +553,7 @@ bool KnownDisks::choose(const QString& folder) {
 // The disk that has the place of `folder` now is one of its own from now on.
 bool KnownDisks::take(const QString& folder) {
     load();
-    lookAgain();
+    lookNow();
     const auto found = known_.look(folder, seen_);
     if (found == Found{.state = FileState::Away}) {
         return false;
@@ -550,7 +592,7 @@ bool KnownDisks::take(const QString& folder) {
 
 bool KnownDisks::make(const QString& folder) {
     load();
-    lookAgain();
+    lookNow();
     if (const auto* place = known_.memory.placeOf(folder);
         place && known_.look(place->folder, seen_).state == FileState::Lost) {
         auto memory = known_.memory;
@@ -561,7 +603,7 @@ bool KnownDisks::make(const QString& folder) {
             return false; // the next start would take them for deleted
         }
     }
-    lookAgain();
+    lookNow();
     return QDir().mkpath(folder);
 }
 
@@ -650,7 +692,7 @@ void KnownDisks::load() {
 }
 
 bool KnownDisks::put(const Memory& memory) {
-    lookAgain();
+    lookNow();
     if (memory != known_.memory) {
         known_.memory = memory;
         unsaved_ = true;

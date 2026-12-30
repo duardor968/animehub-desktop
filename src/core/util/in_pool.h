@@ -14,7 +14,11 @@ namespace animehub::util {
 // Where a disk is read, or a system asked, that may never answer: the application waits for the
 // global pool when it closes, and for nobody here. It is never deleted, for that would wait too.
 inline QThreadPool& pool() {
-    static auto* const pool = new QThreadPool;
+    static auto* const pool = [] {
+        auto* const made = new QThreadPool;
+        made->setMaxThreadCount(64); // they wait: a disk that hangs leaves room for the others
+        return made;
+    }();
     return *pool;
 }
 

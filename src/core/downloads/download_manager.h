@@ -105,6 +105,8 @@ public:
         KnownDisks::VolumeOf volumeOf;
         // How often a disk that is not there is looked for.
         std::chrono::milliseconds diskInterval = std::chrono::seconds(15);
+        // How the window waits for a disk to answer: see library::DiskRequests::kPatience.
+        library::DiskRequests::Patience diskPatience;
     };
 
     // MEGA's transfer quota ran out for this IP: MEGA is skipped until `until`. `known` says
