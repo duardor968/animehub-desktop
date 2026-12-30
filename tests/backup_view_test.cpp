@@ -39,6 +39,9 @@ using namespace std::chrono_literals;
 class BackupViewTest : public QObject {
     Q_OBJECT
 
+    // For 40 works on a slow computer.
+    static constexpr auto kLong = 60s;
+
     struct App {
         QString data;
         QNetworkAccessManager network;
@@ -84,7 +87,7 @@ class BackupViewTest : public QObject {
         void answered() {
             bool done = false;
             service.askLastLink([&done](const auto&) { done = true; });
-            QTRY_VERIFY(done);
+            QTRY_VERIFY_WITH_TIMEOUT(done, kLong);
         }
         // What the service is asked from here on waits for `go`.
         void hold() {
@@ -233,30 +236,31 @@ class BackupViewTest : public QObject {
     }
     // Every anime it refreshes has answered, and so have those these brought.
     static void settle(App& app) {
-        QTRY_VERIFY([&app] {
+        const auto rested = [&app] {
             const auto slugs = app.repository.librarySlugs();
             return std::ranges::all_of(*slugs, [&app](const QString& slug) {
                 return !app.library.isRefreshing(slug) &&
                        (*app.repository.anime(slug))->refreshedAt.isValid();
             });
-        }());
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(rested(), kLong);
     }
     static void link(App& app, const QString& folder, bool offered = true) {
         QSignalSpy linked(&app.view, &BackupView::linked);
         if (app.view.search().isEmpty())
             app.view.searchIn(QUrl::fromLocalFile(folder));
-        QTRY_VERIFY(!app.view.search().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!app.view.search().isEmpty(), kLong);
         app.view.linkFound(false);
-        QTRY_COMPARE(linked.size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(linked.size(), 1, kLong);
         if (offered)
-            QTRY_VERIFY(!app.view.linkedText().isEmpty());
+            QTRY_VERIFY_WITH_TIMEOUT(!app.view.linkedText().isEmpty(), kLong);
         else
             notOffered(app);
     }
     static void undo(App& app) {
         app.view.undoLink();
-        QTRY_COMPARE(app.view.linkedText(), QString());
-        QTRY_VERIFY(app.idle());
+        QTRY_COMPARE_WITH_TIMEOUT(app.view.linkedText(), QString(), kLong);
+        QTRY_VERIFY_WITH_TIMEOUT(app.idle(), kLong);
     }
     // Neither now nor once it is looked at again, and asking for it does nothing.
     static void notOffered(App& app) {
