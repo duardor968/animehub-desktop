@@ -35,7 +35,8 @@ Rectangle {
                                                   : Tokens.contrast ? "transparent" : Qt.alpha(Tokens.accent, 0.28))
                                        : Tokens.layer(!enabled ? 0 : down ? 0.05 : over ? 0.13 : 0)
 
-    color: bodied && !(main && enabled) ? Qt.tint(Tokens.body, fill) : fill
+    // Without any, the body's own colour, unseen: from black or white it would come in through grey.
+    color: bodied && !(main && enabled) ? Qt.tint(Tokens.body, fill) : fill.a === 0 ? Qt.alpha(Tokens.body, 0) : fill
     border.width: swapped ? 2 : bodied && !(main && enabled) ? 1 : 0
     border.color: swapped ? Tokens.accentFill : Tokens.contrast ? Tokens.outlineOf(enabled) : Tokens.bodyEdge
     topLeftRadius: roundStart ? Tokens.controlRadius : 0
