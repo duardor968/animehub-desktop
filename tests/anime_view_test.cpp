@@ -2085,6 +2085,9 @@ private slots:
         QCOMPARE(f.manager->activeTaskFor(slug, 1)->state, TaskState::Queued);
         QVERIFY(f.manager->activeTaskFor(slug, 2)->held && f.manager->activeTaskFor(slug, 3)->held);
         told.clear();
+        f.view->cancelDownload(3, true); // asked about while it was in line
+        QCOMPARE(f.manager->heldCount(), 2);
+        QCOMPARE(told.size(), 0);
         f.view->cancelDownload(3); // taken out as everywhere else, with its way back
         QCOMPARE(f.manager->heldCount(), 1);
         QCOMPARE(told.size(), 1);

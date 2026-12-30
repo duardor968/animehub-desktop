@@ -1661,7 +1661,10 @@ void AnimeView::cancelDownload(double number, bool confirmed) {
         return;
     }
     if (task->held) {
-        requests_.removeFromLater({task->id});
+        // Left for later while it was asked about: it stays.
+        if (!confirmed) {
+            requests_.removeFromLater({task->id});
+        }
         return;
     }
     if (!confirmed && task->bytesDone > 0) {
