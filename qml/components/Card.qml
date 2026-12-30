@@ -11,8 +11,6 @@ AbstractButton {
     // A kind of PlayDisc, or nothing.
     property string quickAction
     property bool fresh: false
-    // Place in a row whose cards appear one after another; below 0 it is just there.
-    property int order: -1
     readonly property bool focusShown: activeFocus && InputModality.keyboard
 
     signal acted()
@@ -32,22 +30,4 @@ AbstractButton {
     Accessible.onPressAction: click()
     Keys.onReturnPressed: event => open(event)
     Keys.onEnterPressed: event => open(event)
-
-    readonly property bool enters: order >= 0 && Tokens.medium > 0
-    transform: Translate { id: rise }
-    Component.onCompleted: {
-        if (!enters)
-            return
-        opacity = 0
-        rise.y = 10
-        appear.start()
-    }
-    SequentialAnimation {
-        id: appear
-        PauseAnimation { duration: Math.max(0, Math.min(root.order, 6)) * 40 }
-        ParallelAnimation {
-            NumberAnimation { target: root; property: "opacity"; to: 1; duration: Tokens.medium; easing.type: Easing.OutCubic }
-            NumberAnimation { target: rise; property: "y"; to: 0; duration: Tokens.medium; easing.type: Easing.OutCubic }
-        }
-    }
 }

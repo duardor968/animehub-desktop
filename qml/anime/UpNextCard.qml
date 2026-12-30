@@ -41,7 +41,6 @@ Card {
 
     text: label + (title !== "" ? " · " + title : "")
     caption: (date !== "" ? date + " · " : "") + standing
-    order: index
     quickAction: step.kind
     implicitHeight: Math.round(width * 9 / 16) + 42 + line.height
     Accessible.name: [text, caption, fresh ? "nuevo" : "", selected ? "seleccionado" : ""].filter(part => part !== "").join(", ")
