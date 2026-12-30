@@ -5160,7 +5160,7 @@ def keyboard(app):
     round_of("Inicio, con la lista de reproducción", 12)
     app.js("libraryPage.openPlaylist()")
     round_of(PLAYLIST, 12)
-    app.js("app.upNext.clear()")
+    app.js("app.upNext.clear(); window.doneForGood()")  # its «Deshacer» would go in the middle of a round
     round_of(f"{PLAYLIST}, vacía", 8)
     app.key("Esc")
     # A franchise, whose header is in the grid of its works: the same round every time, both ways.
