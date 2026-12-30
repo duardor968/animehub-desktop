@@ -139,7 +139,19 @@ def downloads(app):
     app.click("Pausar cola")
     app.until("the whole queue stops", lambda: "downloading" not in states(app, FIRST).values())
     app.until("with nothing downloading the history goes", lambda: not app.sees(**horizon))
-    expect(not app.sees(like="Velocidad actual:"), "its figures to go with it")
+    # Its figures go with it where they are beside the series; under it they stay, at rest, for nothing to
+    # move. By its own width: the screen may be too small for a wide window.
+    lead = {"type": "LeadSeries"}
+    for width in (960, 1100):
+        app.js(f"width = {width}", **lead)
+        app.settle()
+        narrow = app.js("narrow", **lead)
+        expect(narrow == (width < 1000), f"narrow at {width}, or not: {narrow}")
+        said = [row["labels"][0] for row in app.find(like="Velocidad actual:")]
+        expect(said == (["0 KB/s"] if narrow else []), f"the figures at {width}, not {said}")
+        expect(not app.sees(**horizon), f"and no history at {width}")
+    app.js("width = Qt.binding(() => parent.width)", **lead)
+    app.settle()
     app.click("Reanudar cola")
     app.until("the queue goes on", lambda: "downloading" in states(app, FIRST).values())
 
@@ -4407,11 +4419,12 @@ def franchise_edge(app):
         app.settle()
         return place
 
-    # What is over the poster before leaves no piece of its badge, which goes and comes back with it.
+    # What is over the poster before leaves no piece of its badge, which goes and comes back with it. From
+    # before the fan, which opens by itself under a hand that rests.
     app.send("away")
     app.settle()
     rest_on(app, title)
-    app.settle()
+    expect(not app.js("fan.fanned", **card), "no fan yet")
     badge = {"type": "NewBadge", "in": {"like": neighbour, "type": "PosterCard"}, "hidden": True}
     for place, last in ((work_place(app, title, 1), 0), ([x + 40, y + width * 2.2], 1)):
         app.step(at=place, ms=16)
