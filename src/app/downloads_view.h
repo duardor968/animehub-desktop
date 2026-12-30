@@ -449,6 +449,8 @@ signals:
     void totalChanged();
     void message(const QString& text, bool problem);
     void undoable(const QString& text);
+    // It waits for a disk that is not there, as message() says: undo() still takes it back.
+    void undoKept(const QString& text);
     // A problem asked for JDownloader's setup.
     void jdownloaderRequested();
     void offerChanged();
@@ -559,6 +561,10 @@ private:
     // Where a file of the library is, as the library found it last: no disk is read here.
     [[nodiscard]] library::FileState stateOf(const QString& path) const;
     void useDisk(const QStringList& folders);
+    // Does `back`, which takes `files` out of the bin, if their disk is there: until then, what
+    // `text` told can still be undone.
+    void bringBack(const QString& text, const QList<library::TrashedFile>& files,
+                   const std::function<void()>& back);
     // Everything is told again, as the library has it now.
     void lookAgain();
     // What is known of one series and its files; and of one task's file and folder.

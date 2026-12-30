@@ -671,6 +671,19 @@ def take_disk(run, profile):
     disk.rename(profile / "Disco fuera")
 
 
+def take_outer_disk(run, profile):
+    """The videos are on a disk that is not there, and the folder of the downloads is on this one."""
+    take_disk(run, profile)
+    (profile / "downloads").rename(profile / "Externo")
+    (profile / "downloads").mkdir()
+    before, now = ((profile / name).as_posix() + "/" for name in ("downloads", "Externo"))
+    with sqlite3.connect(profile / "library.sqlite3") as db:
+        db.execute("UPDATE media_file SET path = replace(path, ?, ?), path_key = replace(path_key, ?, ?)",
+                   (before, now, before.casefold(), now.casefold()))  # fmt: skip
+        db.execute("UPDATE episode SET file_path = replace(file_path, ?, ?)", (before, now))
+    db.close()
+
+
 def other_disk(_run, profile):
     """AnimeHub knew the downloads on another disk: this one, with its videos, has their place. One
     of the series is still among the finished ones of Descargas."""

@@ -1697,23 +1697,30 @@ void AnimeView::offerUndo(const QString& text, library::WorkChange change) {
     // What the change sends to the bin by itself goes in its notice and comes back with it, and
     // what it queues by itself leaves the queue.
     const auto binned = services_.keepAhead ? services_.keepAhead->lookNow(slug_) : std::nullopt;
-    undo_ = [this, change = std::move(change), binned] {
-        if (binned) {
-            report(services_.library.undo(change).transform([](bool) {}));
-            sayRestored(services_.keepAhead->bringBack(*binned, false), binned->files);
-        } else {
+    if (!binned) {
+        undo_ = [this, change = std::move(change)] {
             takeBack(change);
-        }
-        if (services_.keepAhead) {
+            if (services_.keepAhead) {
+                services_.keepAhead->takeBack(change.slug);
+            }
+        };
+        emit undoable(text);
+        return;
+    }
+    const auto told =
+        text + QStringLiteral(". ") +
+        (binned->count == 1
+             ? QStringLiteral("1 movido a la Papelera")
+             : QStringLiteral("%1 movidos a la Papelera").arg(display::count(binned->count))) +
+        QStringLiteral(" · ") + display::bytes(binned->bytes);
+    undo_ = [this, told, change = std::move(change), gone = *binned] {
+        bringBack(told, gone.files, [this, change, gone] {
+            report(services_.library.undo(change).transform([](bool) {}));
+            sayRestored(services_.keepAhead->bringBack(gone, false), gone.files);
             services_.keepAhead->takeBack(change.slug);
-        }
+        });
     };
-    emit undoable(!binned ? text
-                          : text + QStringLiteral(". ") +
-                                (binned->count == 1 ? QStringLiteral("1 movido a la Papelera")
-                                                    : QStringLiteral("%1 movidos a la Papelera")
-                                                          .arg(display::count(binned->count))) +
-                                QStringLiteral(" · ") + display::bytes(binned->bytes));
+    emit undoable(told);
 }
 
 void AnimeView::takeBack(const library::WorkChange& change) {
@@ -1971,10 +1978,23 @@ void AnimeView::offerRestore(const QString& text, QList<library::TrashedFile> fi
         emit message(text, false);
         return;
     }
-    undo_ = [this, slug = slug_, files = std::move(files)] {
-        sayRestored(services_.library.restore(slug, files), files);
+    undo_ = [this, text, slug = slug_, files = std::move(files)] {
+        bringBack(text, files, [this, slug, files] {
+            sayRestored(services_.library.restore(slug, files), files);
+        });
     };
     emit undoable(text);
+}
+
+void AnimeView::bringBack(const QString& text, const QList<library::TrashedFile>& files,
+                          const std::function<void()>& back) {
+    if (const auto away = services_.library.awayOf(library::pathsOf(files))) {
+        undo_ = [this, text, files, back] { bringBack(text, files, back); };
+        emit undoKept(text);
+        emit message(display::absence(*away), true);
+    } else {
+        back();
+    }
 }
 
 void AnimeView::sayRestored(const library::Stored<int>& restored,
@@ -2014,13 +2034,25 @@ void AnimeView::openFolder() {
     if (services_.settings.isolated()) {
         return;
     }
-    if (hasFolder()) {
+    auto& disks = services_.downloads.disks();
+    disks.lookAgain();
+    const auto folder = folderPath();
+    if (!library::isAway(disks.folder(folder)) && QDir(folder).exists()) {
         if (services_.shell.open) {
-            services_.shell.open(folderPath());
+            services_.shell.open(folder);
         } else {
-            shell::open(folderPath());
+            shell::open(folder);
         }
+        return;
     }
+    // Its videos may be in another one, whose disk is out.
+    const auto& episodes = episodes_.episodes();
+    const auto kept = std::ranges::find_if(
+        episodes, [](const auto& episode) { return !episode.filePath.isEmpty(); });
+    emit message(display::folderAbsence(disks.folder(
+                     kept == episodes.end() ? services_.settings.downloadDirectory()
+                                            : QFileInfo(kept->filePath).absolutePath())),
+                 true);
 }
 
 void AnimeView::openTrailer() {

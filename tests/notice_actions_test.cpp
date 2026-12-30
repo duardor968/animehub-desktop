@@ -64,7 +64,7 @@ private:
                      if (folder_there_) {
                          seen_.append(u"folder"_s);
                      }
-                     return folder_there_;
+                     return folder_there_ ? QString() : u"El disco no está conectado."_s;
                  },
              .applyUpdate =
                  [this] {
@@ -315,8 +315,7 @@ private slots:
         QCOMPARE(seen_, QStringList{u"folder"_s});
         folder_there_ = false; // on a drive that is not plugged in
         click(Kind::Folder);
-        QCOMPARE(seen_,
-                 (QStringList{u"downloads"_s, u"La carpeta de descargas no está disponible."_s}));
+        QCOMPARE(seen_, (QStringList{u"downloads"_s, u"El disco no está conectado."_s}));
     }
 
     void anUpdateThatIsNoLongerThereShowsWhatThereIs() {

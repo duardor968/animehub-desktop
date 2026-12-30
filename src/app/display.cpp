@@ -255,6 +255,11 @@ QString absence(library::FileState why) {
     return QStringLiteral("El archivo ya no está en el disco.");
 }
 
+QString folderAbsence(library::FileState why) {
+    return library::isAway(why) ? absence(why)
+                                : QStringLiteral("La carpeta ya no está en el disco.");
+}
+
 QString notPlayed(library::FileState why, const QString& error) {
     return why == library::FileState::Here ? storageError(error) : absence(why);
 }

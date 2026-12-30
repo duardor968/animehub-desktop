@@ -591,12 +591,18 @@ void UpNextView::playRows(int first, bool skipping) {
     applyChanges(); // the minute each one was left at, as it is now
     std::optional<playback::PlayRequest> request;
     QList<playback::PlaylistItem> then;
-    QSet<QString> playing; // files
+    QSet<QString> playing;                  // files
+    std::optional<library::FileState> gone; // the first one that is not there
     for (auto row = first; row < rows_.size(); ++row) {
         const auto& episode = rows_.at(row).episode;
         // The disk says it, not what was seen of it.
-        const auto file = std::ranges::find_if(
-            episode.files, [this](const QString& path) { return library_.isThere(path); });
+        const auto file = std::ranges::find_if(episode.files, [&](const QString& path) {
+            const auto state = library_.stateOf(path);
+            if (!gone && !library::isThere(state)) {
+                gone = state;
+            }
+            return library::isThere(state);
+        });
         if (file == episode.files.end()) {
             if (!request && !skipping) {
                 break;
@@ -633,7 +639,7 @@ void UpNextView::playRows(int first, bool skipping) {
     }
     lookAtFiles(true);
     if (!request) {
-        emit message(QStringLiteral("El archivo ya no está en el disco."), true);
+        emit message(display::absence(gone.value_or(library::FileState::Deleted)), true);
         return;
     }
     request->then = std::move(then);

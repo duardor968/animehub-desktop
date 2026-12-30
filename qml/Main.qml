@@ -598,6 +598,7 @@ ApplicationWindow {
             window.changed(model, text)
             window.withdraw()
         }
+        function onUndoKept(text) { window.changed(model, text) }
         function onDoneForGood() { window.doneForGood() }
         function onUndoDeclined() { window.declined() }
         function onAddedToLibrary(slug, text) {

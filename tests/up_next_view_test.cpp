@@ -378,6 +378,19 @@ private slots:
         QCOMPARE(played(), QStringList{QStringLiteral("dandadan-5")});
     }
 
+    // Its disk is not there: it was not deleted.
+    void whatIsOnADiskThatIsNotThereSaysSo() {
+        const auto first = f_->keep(kFrieren, 1);
+        QVERIFY(!first.isEmpty() && !f_->keep(kFrieren, 2).isEmpty());
+        view_->append(kFrieren, {1, 2});
+        f_->service->setWhereabouts({.of = [&first](const QString& path) {
+            return path == first ? library::FileState::Away : library::FileState::Lost;
+        }});
+        view_->play();
+        QVERIFY(started_.isEmpty());
+        QCOMPARE(said_.last(), QStringLiteral("El disco no está conectado."));
+    }
+
     void whyNothingPlays() {
         view_->append(kDandadan, {1});
         QCOMPARE(view_->blocked(), QStringLiteral("Ningún episodio está descargado"));

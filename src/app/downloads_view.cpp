@@ -2881,30 +2881,47 @@ void DownloadsView::trashEpisodes(const QList<qint64>& ids) {
                                   QStringLiteral("%1 episodios movidos a la Papelera")) +
                                 QStringLiteral(" · ") + display::bytes(bytes)) +
         (why.isEmpty() ? QString() : QStringLiteral(". ") + why.join(QLatin1Char(' ')));
-    undo_ = [this, rows, binned = std::move(binned)] {
-        qsizetype missing = 0;
-        QStringList refused; // still in the bin
-        QString problem;
-        for (const auto& [slug, files] : binned) {
-            const auto restored = library_.restore(slug, files);
-            if (!restored) {
-                problem = display::storageError(restored.error().message);
-                refused.append(slug);
-                continue;
+    QList<library::TrashedFile> gone;
+    for (const auto& [slug, files] : std::as_const(binned)) {
+        gone += files;
+    }
+    undo_ = [this, text, rows, gone = std::move(gone), binned = std::move(binned)] {
+        bringBack(text, gone, [this, rows, binned] {
+            qsizetype missing = 0;
+            QStringList refused; // still in the bin
+            QString problem;
+            for (const auto& [slug, files] : binned) {
+                const auto restored = library_.restore(slug, files);
+                if (!restored) {
+                    problem = display::storageError(restored.error().message);
+                    refused.append(slug);
+                    continue;
+                }
+                missing += library::filesIn(files) - *restored;
             }
-            missing += library::filesIn(files) - *restored;
-        }
-        lookAgain();
-        auto listed = rows;
-        listed.removeIf([&refused](const Task& task) { return refused.contains(task.slug); });
-        manager_.putBack(listed);
-        if (!problem.isEmpty()) {
-            emit message(QStringLiteral("No se pudo guardar el cambio: ") + problem, true);
-            return;
-        }
-        sayMissingInBin(missing);
+            lookAgain();
+            auto listed = rows;
+            listed.removeIf([&refused](const Task& task) { return refused.contains(task.slug); });
+            manager_.putBack(listed);
+            if (!problem.isEmpty()) {
+                emit message(QStringLiteral("No se pudo guardar el cambio: ") + problem, true);
+                return;
+            }
+            sayMissingInBin(missing);
+        });
     };
     emit undoable(text);
+}
+
+void DownloadsView::bringBack(const QString& text, const QList<library::TrashedFile>& files,
+                              const std::function<void()>& back) {
+    if (const auto away = library_.awayOf(library::pathsOf(files))) {
+        undo_ = [this, text, files, back] { bringBack(text, files, back); };
+        emit undoKept(text);
+        emit message(display::absence(*away), true);
+    } else {
+        back();
+    }
 }
 
 void DownloadsView::sayMissingInBin(qsizetype missing) {
@@ -2961,20 +2978,26 @@ void DownloadsView::tellBinned() {
         emit message(text, false);
         return;
     }
-    undo_ = [this, told = std::move(told)] {
-        qsizetype missing = 0;
+    undo_ = [this, text, told = std::move(told)] {
+        QList<library::TrashedFile> files;
         for (const auto& binned : told) {
-            const auto restored = keep_ahead_->bringBack(binned);
-            if (!restored) {
-                emit message(QStringLiteral("No se pudo guardar el cambio: ") +
-                                 display::storageError(restored.error().message),
-                             true);
-                continue;
-            }
-            missing += library::filesIn(binned.files) - *restored;
+            files += binned.files;
         }
-        lookAgain();
-        sayMissingInBin(missing);
+        bringBack(text, files, [this, told] {
+            qsizetype missing = 0;
+            for (const auto& binned : told) {
+                const auto restored = keep_ahead_->bringBack(binned);
+                if (!restored) {
+                    emit message(QStringLiteral("No se pudo guardar el cambio: ") +
+                                     display::storageError(restored.error().message),
+                                 true);
+                    continue;
+                }
+                missing += library::filesIn(binned.files) - *restored;
+            }
+            lookAgain();
+            sayMissingInBin(missing);
+        });
     };
     emit undoable(text);
 }
@@ -3028,6 +3051,9 @@ void DownloadsView::openSeriesFolder(const QString& slug) {
         return;
     }
     const auto tasks = tasksOf({slug});
+    if (tasks.isEmpty()) {
+        return;
+    }
     const auto& episodes = info(slug).episodes;
     const auto there = std::ranges::find_if(tasks, [&](const Task& task) {
         return library::isThere(stateOf(episodes.value(task.number).filePath));
@@ -3035,12 +3061,16 @@ void DownloadsView::openSeriesFolder(const QString& slug) {
     const auto folder = there == tasks.end()
                             ? folderOf(tasks)
                             : QFileInfo(episodes.value(there->number).filePath).absolutePath();
-    if (QFileInfo(folder).isDir()) {
-        if (shell_.open) {
-            shell_.open(folder);
-        } else {
-            shell::open(folder);
-        }
+    auto& disks = manager_.disks();
+    disks.lookAgain();
+    const auto state = disks.folder(
+        folder.isEmpty() ? QFileInfo(tasks.first().targetPath).absolutePath() : folder);
+    if (library::isAway(state) || !QFileInfo(folder).isDir()) {
+        emit message(display::folderAbsence(state), true);
+    } else if (shell_.open) {
+        shell_.open(folder);
+    } else {
+        shell::open(folder);
     }
 }
 
@@ -3128,12 +3158,15 @@ void DownloadsView::showFile(qint64 id) {
         return;
     }
     const auto task = manager_.task(id);
-    if (task && library_.isThere(task->targetPath)) {
-        if (shell_.reveal) {
-            shell_.reveal(task->targetPath);
-        } else {
-            shell::reveal(task->targetPath);
-        }
+    if (!task) {
+        return;
+    }
+    if (const auto state = library_.missed(task->targetPath); !library::isThere(state)) {
+        emit message(display::absence(state), true);
+    } else if (shell_.reveal) {
+        shell_.reveal(task->targetPath);
+    } else {
+        shell::reveal(task->targetPath);
     }
 }
 

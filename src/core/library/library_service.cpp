@@ -718,8 +718,7 @@ Whereabouts::Ask LibraryService::asker() const {
 }
 
 Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile>& files) {
-    if (std::ranges::any_of(
-            files, [this](const TrashedFile& file) { return isAway(stateOf(file.path)); })) {
+    if (awayOf(pathsOf(files))) {
         // They would come back to whatever has the place of their disk.
         return std::unexpected(
             storage::StorageError{QStringLiteral("the disk of the files is not there")});
@@ -2198,6 +2197,15 @@ bool LibraryService::setAbsent(const FileStates& absent) {
         qWarning("library: %s", qPrintable(told.error().message));
     }
     return true;
+}
+
+std::optional<FileState> LibraryService::awayOf(const QStringList& files) const {
+    for (const auto& file : files) {
+        if (const auto state = stateOf(file); isAway(state)) {
+            return state;
+        }
+    }
+    return std::nullopt;
 }
 
 FileState LibraryService::missed(const QString& path) {

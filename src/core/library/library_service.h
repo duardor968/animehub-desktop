@@ -36,6 +36,15 @@ struct TrashedFile {
     qint64 id = 0; // the one it had, to go back before or after the other copies
 };
 
+// Where they go back to.
+[[nodiscard]] inline QStringList pathsOf(const QList<TrashedFile>& files) {
+    QStringList paths;
+    for (const auto& file : files) {
+        paths.append(file.path);
+    }
+    return paths;
+}
+
 // Why a file is left where it is.
 enum class Kept {
     Unwatched, // an episode it holds is not watched
@@ -277,6 +286,8 @@ public:
     }
     // The same question for a round of files, on one thread that may be another.
     [[nodiscard]] Whereabouts::Ask asker() const;
+    // Why the first of `files` that is not on its disk is not, if there is one.
+    [[nodiscard]] std::optional<FileState> awayOf(const QStringList& files) const;
     // Something outside the service (playback, a finished download) changed this anime.
     void announce(const QString& slug);
     // A download brought `file`, which may be one that was not there.

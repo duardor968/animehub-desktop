@@ -1180,7 +1180,7 @@ void AppController::openNotice(const QString& target) {
                      shell::reveal(file);
                  }
              },
-         .openFolder = [this] { return openDownloadFolder(); },
+         .openFolder = [this] { return showDownloadFolder(); },
          .applyUpdate = [this] { return applyUpdate(); },
          .downloadUpdate =
              [this] {
@@ -1382,12 +1382,25 @@ void AppController::changeDownloadFolder(const QString& folder) {
     }
 }
 
-bool AppController::openDownloadFolder() {
-    if (paths_.isolated || paths_.smoke) {
-        return true; // a test opens nothing outside itself
+void AppController::openDownloadFolder() {
+    if (const auto why = showDownloadFolder(); !why.isEmpty()) {
+        emit message(why, true);
     }
+}
+
+QString AppController::showDownloadFolder() {
     const auto folder = settings_->downloadDirectory();
-    return QDir().mkpath(folder) && shell::open(folder);
+    auto& disks = downloads_->disks();
+    disks.lookAgain();
+    if (const auto state = disks.folder(folder); library::isAway(state)) {
+        return display::absence(state); // and nothing is made in what has its place
+    }
+    if (paths_.isolated || paths_.smoke) {
+        return {}; // a test opens nothing outside itself
+    }
+    return QDir().mkpath(folder) && shell::open(folder)
+               ? QString()
+               : QStringLiteral("La carpeta de descargas no está disponible.");
 }
 
 void AppController::openDataDirectory() {

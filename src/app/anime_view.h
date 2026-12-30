@@ -451,6 +451,8 @@ signals:
     void doneForGood();
     // What `undo` was to take back has been gone on with since: it stays.
     void undoDeclined();
+    // It waits for a disk that is not there, as message() says: undo() still takes it back.
+    void undoKept(const QString& text);
     // Something done here (a download, watching, a mark, the button) brought the anime into the
     // library.
     void addedToLibrary(const QString& slug, const QString& text);
@@ -556,6 +558,10 @@ private:
               const std::function<library::Stored<void>()>& act);
     [[nodiscard]] QList<double> everyNumber() const;
     void offerRestore(const QString& text, QList<library::TrashedFile> files);
+    // Does `back`, which takes `files` out of the bin, if their disk is there: until then, what
+    // `text` told can still be undone.
+    void bringBack(const QString& text, const QList<library::TrashedFile>& files,
+                   const std::function<void()>& back);
     // Of `files` in the bin, those that did not come back.
     void sayRestored(const library::Stored<int>& restored,
                      const QList<library::TrashedFile>& files);

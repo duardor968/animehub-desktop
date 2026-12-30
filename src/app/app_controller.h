@@ -236,8 +236,7 @@ public:
     Q_INVOKABLE void quit();
     // From now on, what is asked for goes there; what is in the one before stays, and it says so.
     Q_INVOKABLE void changeDownloadFolder(const QString& folder);
-    // False when it is not there.
-    Q_INVOKABLE bool openDownloadFolder();
+    Q_INVOKABLE void openDownloadFolder();
     Q_INVOKABLE void openDataDirectory();
     Q_INVOKABLE QString diagnosticsText() const;
     Q_INVOKABLE void copyToClipboard(const QString& text);
@@ -262,6 +261,8 @@ signals:
     void diskOffered(const QString& text, const QString& file);
 
 private:
+    // Why it could not, or nothing.
+    QString showDownloadFolder();
     void setupTray();
     void setupNotices();
     void notifyNewEpisodes(const QString& slug, const QList<double>& numbers);

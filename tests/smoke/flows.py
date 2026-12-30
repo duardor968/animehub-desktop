@@ -15,8 +15,8 @@ import traceback
 from app import WINDOWS, Failure, rows_of, start
 from anilist import AHEAD, RETURN
 from fixture import (CLIP, JDOWNLOADER, connect_anilist, leave_for_later, lose_videos, move_videos,
-                     other_disk, queue_more_than_fits, slugify, some_files, speeds, take_disk, true_sizes,
-                     versions, write_playlist)  # fmt: skip
+                     other_disk, queue_more_than_fits, slugify, some_files, speeds, take_disk,
+                     take_outer_disk, true_sizes, versions, write_playlist)  # fmt: skip
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -1942,11 +1942,26 @@ def disk_away(app):
     settings_page(app, "Almacenamiento")
     app.until("Almacenamiento knows", lambda: app.js("app.storage.loaded && app.storage.diskGone"))
     app.key("Esc")
+    refuses(lambda: app.js("app.openDownloadFolder()"))
+    expect(not (app.profile / "Disco").exists(), "nothing made in the place of the disk")
     expect(links() == before, "the library to keep every link")
 
     (app.profile / "Disco fuera").rename(app.profile / "Disco")
     app.until("the disk is back", lambda: "En disco" in episode(app, 4), 60)
     expect(links() == before, "the library as it was")
+
+    app.click("Opciones de episodio 4")
+    app.choose("Mover a la Papelera")
+    app.until("it is in the bin", lambda: "En disco" not in episode(app, 4) and app.sees("Deshacer"))
+    (app.profile / "Disco").rename(app.profile / "Disco fuera")
+    refuses(lambda: app.key("Ctrl+z"))
+    (app.profile / "Disco fuera").rename(app.profile / "Disco")
+    app.js("toast.hide()")
+    app.key("Ctrl+z")
+    app.until("the undo waited for the disk", lambda: "En disco" in episode(app, 4))
+    app.until("and it says so", lambda: app.sees(like="Deshecho · "))
+    expect(count(app, "SELECT count(*) FROM episode_file") == before.count("="), "with its link")
+
     app.click("Ver episodio 4")
     app.until("mpv plays it to the end, and it is folded away as watched", lambda: not episode(app, 4), 30)
 
@@ -5058,6 +5073,18 @@ def storage_lost(app):
     settings_page(app, "Biblioteca")
     expect(app.sees("Buscar en este equipo…"), "where it was offered too")
     expect(not app.sees("Deshacer", type="Button"), "nor there")
+
+
+@flow("storage-away", transfers=True, prepare=take_outer_disk)
+def storage_away(app):
+    """The folder of the downloads is there, and all the videos are on a disk that is not."""
+    settings_page(app, "Almacenamiento")
+    app.until("whose they are", lambda: app.sees(like="en un disco que no está conectado"))
+    expect(app.sees("Comprueba que su disco está conectado."), "why there is nothing")
+    expect(app.sees("Buscar tus episodios en este equipo…"), "another way")
+    (app.profile / "Disco fuera").rename(app.profile / "Disco")
+    app.click("Reintentar", type="Button")
+    app.until("they are back", lambda: app.js("app.storage.count") > 0)
 
 
 @flow("backup", prepare=lambda run, profile: move_videos(profile, "Inu to Densha"))

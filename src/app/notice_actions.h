@@ -39,8 +39,9 @@ public:
         // A work saved for later starts when it is downloaded; `play` does it by itself.
         std::function<void(const QString& slug)> follow;
         std::function<void(const QString& file)> reveal;
-        // These three say whether they could.
-        std::function<bool()> openFolder;
+        // Why it could not, or nothing.
+        std::function<QString()> openFolder;
+        // These two say whether they could.
         std::function<bool()> applyUpdate;
         std::function<bool()> downloadUpdate;
         // Why a file of the library is not there, looked at now.

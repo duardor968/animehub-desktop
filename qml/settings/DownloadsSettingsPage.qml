@@ -86,7 +86,7 @@ SettingsPage {
         Bar {
             Button {
                 text: "Abrir"
-                onClicked: if (!page.app.openDownloadFolder()) page.app.message("La carpeta de descargas no está disponible.", true)
+                onClicked: page.app.openDownloadFolder()
                 Accessible.name: "Abrir la carpeta de descargas"
             }
             Button {

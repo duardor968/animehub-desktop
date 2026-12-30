@@ -43,6 +43,8 @@ namespace animehub::app::display {
 [[nodiscard]] QString speedLimitError(const QString& raw);
 // Why a video of the library is not where it was.
 [[nodiscard]] QString absence(library::FileState why);
+// Why the folder of its videos cannot be opened.
+[[nodiscard]] QString folderAbsence(library::FileState why);
 // Why a file does not play: where it is, or what the player says.
 [[nodiscard]] QString notPlayed(library::FileState why, const QString& error);
 [[nodiscard]] QString withoutPeriod(QString text);

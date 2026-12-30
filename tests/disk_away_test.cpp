@@ -81,7 +81,8 @@ struct App {
                 .library = library,
                 .downloads = *f.manager,
                 .settings = [this] { return downloadSettings(); }}),
-          downloads(*f.manager, library, player, settings, nullptr, {.reveal = show()}),
+          downloads(*f.manager, library, player, settings, nullptr,
+                    {.open = show(), .reveal = show()}),
           storage(library, model, *f.manager, [this] { return settings.downloadDirectory(); }),
           copies(f.root->path()), backup(copies, library, *f.api, settings) {
         const auto say = [this](const QString& text) { said.append(text); };
@@ -107,8 +108,15 @@ struct App {
         QObject::connect(&f.manager->disks(), &downloads::KnownDisks::left, &library,
                          &library::LibraryService::verifyFilesAsync);
         for (const auto& slug : {kFrieren, kBebop, kDandadan}) {
-            auto& page = pages[slug] = std::make_unique<app::AnimeView>(app::Services{
-                *f.api, library, *f.manager, player, settings, {.reveal = show()}, &model, &keep});
+            auto& page = pages[slug] =
+                std::make_unique<app::AnimeView>(app::Services{*f.api,
+                                                               library,
+                                                               *f.manager,
+                                                               player,
+                                                               settings,
+                                                               {.open = show(), .reveal = show()},
+                                                               &model,
+                                                               &keep});
             QObject::connect(page.get(), &app::AnimeView::message, &library, say);
             page->open(slug);
         }
@@ -260,6 +268,7 @@ private slots:
         QCOMPARE(app_->says([&] { page.play(1); }), sentence);
         QCOMPARE(app_->says([&] { page.trashFile(1); }), sentence);
         QCOMPARE(app_->says([&] { page.showFile(1); }), sentence);
+        QCOMPARE(app_->says([&] { page.openFolder(); }), sentence);
         // One in place of the other is a problem of the row, with its button; a disk that is not
         // there, what the row says.
         const bool replaced = why == kOther;
@@ -283,6 +292,8 @@ private slots:
         const auto task = f_.taskFor(kBebop, 1);
         QVERIFY(task);
         QCOMPARE(app_->says([&] { app_->downloads.play(task->id); }), sentence);
+        QCOMPARE(app_->says([&] { app_->downloads.showFile(task->id); }), sentence);
+        QCOMPARE(app_->says([&] { app_->downloads.openSeriesFolder(kBebop); }), sentence);
         app_->downloads.downloadAgain(kBebop);
         QVERIFY(inLine().isEmpty());
         QTRY_VERIFY(app_->storage.diskGone());
@@ -365,6 +376,7 @@ private slots:
             start();
             QTRY_VERIFY_WITH_TIMEOUT(pathOf(kFrieren, 1).isEmpty(), kDownloadTestTimeout);
             QCOMPARE(refused(), QStringList{u"name=keep_ahead.skip/%1/1"_s.arg(kFrieren)});
+            QTRY_VERIFY_WITH_TIMEOUT(isThere(kFrieren, 3), kDownloadTestTimeout); // in its place
             QVERIFY(inLine().isEmpty());
         } else {
             // Whoever misses it says so, and the library knows it at once.
@@ -1556,9 +1568,9 @@ private slots:
         QCOMPARE(app_->downloads.files(kDandadan, 0), QList<QUrl>{});
         const auto id = f_.taskFor(kDandadan, 1)->id;
         QCOMPARE(app_->says([&] { app_->downloads.play(id); }), kOther + u'.');
-        app_->said.clear();
-        app_->downloads.watchNext(kDandadan);
-        app_->downloads.showFile(id);
+        QCOMPARE(app_->says([&] { app_->downloads.watchNext(kDandadan); }), QString());
+        QCOMPARE(app_->says([&] { app_->downloads.showFile(id); }), kOther + u'.');
+        QCOMPARE(app_->says([&] { app_->downloads.openSeriesFolder(kDandadan); }), kOther + u'.');
         QCOMPARE(app_->played, QStringList{});
         QCOMPARE(app_->shown, QStringList{});
         // The anime's page.
@@ -1566,6 +1578,7 @@ private slots:
         QCOMPARE(page.episodes()->files(1), QList<QUrl>{});
         QCOMPARE(app_->says([&] { page.play(1); }), kOther + u'.');
         QCOMPARE(app_->says([&] { page.showFile(1); }), kOther + u'.');
+        QCOMPARE(app_->says([&] { page.openFolder(); }), kOther + u'.');
         QCOMPARE(app_->played, QStringList{});
         QCOMPARE(app_->shown, QStringList{});
         // Almacenamiento.
@@ -1686,6 +1699,139 @@ private slots:
         FakeTransferEngine::writeBytes(first, "another video");
         app_->library.verifyFilesAsync();
         QTRY_COMPARE_WITH_TIMEOUT(pathOf(kDandadan, 1), second, kDownloadTestTimeout);
+    }
+
+    // On its own disk, the folder is what is missing.
+    void aFolderThatWasDeletedIsNotOpened() {
+        const auto gone = u"La carpeta ya no está en el disco."_s;
+        QVERIFY(QDir(QFileInfo(pathOf(kDandadan, 1)).absolutePath()).removeRecursively());
+        QCOMPARE(app_->says([&] { app_->downloads.openSeriesFolder(kDandadan); }), gone);
+        QCOMPARE(app_->says([&] { app_->pages[kDandadan]->openFolder(); }), gone);
+        QCOMPARE(app_->shown, QStringList{});
+        app_->downloads.openSeriesFolder(u"none"_s);
+        QCOMPARE(app_->shown, QStringList{});
+        // Of one without videos, by the disk where they would go.
+        auto& page = *app_->pages[kBebop];
+        page.trashFile(1);
+        page.trashFile(2);
+        QTRY_VERIFY(pathOf(kBebop, 1).isEmpty() && pathOf(kBebop, 2).isEmpty());
+        disk_->unplug(u"an empty mount point"_s);
+        QCOMPARE(app_->says([&page] { page.openFolder(); }), kAway + u'.');
+    }
+
+    // A folder is opened as it is now, wherever the videos are: its disk may have gone since the
+    // last time, and the one for the next videos be there.
+    void aFolderIsOpenedAsItIsNow() {
+        auto& page = *app_->pages[kBebop];
+        const auto folder = QFileInfo(pathOf(kBebop, 1)).absolutePath();
+        const auto open = [&] {
+            app_->shown.clear();
+            QStringList said{app_->says([&page] { page.openFolder(); })};
+            said << app_->says([this] { app_->downloads.openSeriesFolder(kBebop); });
+            return said;
+        };
+        QCOMPARE(open(), (QStringList{QString(), QString()}));
+        QCOMPARE(app_->shown, (QStringList{folder, folder}));
+        disk_->unplug(u"nothing"_s);
+        QCOMPARE(app_->says([this] { app_->downloads.openSeriesFolder(kBebop); }), kAway + u'.');
+        disk_->plug();
+        QCOMPARE(open(), (QStringList{QString(), QString()}));
+        disk_->unplug(u"nothing"_s);
+        QCOMPARE(open(), (QStringList{kAway + u'.', kAway + u'.'}));
+        QCOMPARE(app_->shown, QStringList{});
+
+        const auto here = f_.root->filePath(u"here"_s);
+        QVERIFY(QDir().mkpath(here));
+        f_.downloadsDir = here;
+        app_->settings.setDownloadDirectory(here);
+        QCOMPARE(open().first(), kAway + u'.');
+        const auto video = here + u"/%1/4.mp4"_s.arg(kBebop);
+        FakeTransferEngine::writeBytes(video, "video");
+        QVERIFY(f_.library->setEpisodeFile(kBebop, 4, video, 5));
+        app_->library.announce(kBebop);
+        QCOMPARE(open().first(), QString());
+        QCOMPARE(app_->shown, QStringList{QFileInfo(video).absolutePath()});
+    }
+
+    // Red zone: undone while its disk is out, nothing comes back to what has its place, and it can
+    // still be undone once it is in.
+    void anUndoWithoutItsDiskWaitsForThePerson_data() {
+        QTest::addColumn<QString>("instead");
+        QTest::addColumn<QString>("what");
+        for (const auto* instead : {"another disk", "an empty mount point"}) {
+            for (const auto* what : {"an episode", "a mark", "a series", "several series"}) {
+                QTest::addRow("%s, %s", what, instead)
+                    << QString::fromLatin1(instead) << QString::fromLatin1(what);
+            }
+        }
+    }
+    void anUndoWithoutItsDiskWaitsForThePerson() {
+        QFETCH(const QString, instead);
+        QFETCH(const QString, what);
+        const auto why = wordsWith(instead) + u'.';
+        const auto slug = what == u"a mark" ? kFrieren : kBebop;
+        const auto path = pathOf(slug, 1);
+        auto& page = *app_->pages[slug];
+        QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+        const auto check = [&](auto& view, const std::function<void()>& act) {
+            QSignalSpy undoable(&view, &std::remove_reference_t<decltype(view)>::undoable);
+            QSignalSpy still(&view, &std::remove_reference_t<decltype(view)>::undoKept);
+            act();
+            QTRY_VERIFY(!QFile::exists(path));
+            disk_->unplug(instead);
+            const auto there = filesNow();
+            for (int times = 1; times <= 2; ++times) {
+                QCOMPARE(app_->says([&view] { view.undo(); }), why);
+                QCOMPARE(still.size(), times);
+                QVERIFY(
+                    undoable.last().first().toString().startsWith(still.last().first().toString()));
+            }
+            QCOMPARE(filesNow(), there);
+            disk_->plug();
+            QCOMPARE(app_->says([&view] { view.undo(); }), QString());
+            QVERIFY(isThere(slug, 1));
+            QCOMPARE(pathOf(slug, 1), path);
+            QCOMPARE(still.size(), 2);
+            view.undo(); // nothing is left to undo
+            QVERIFY(isThere(slug, 1));
+        };
+        if (what == u"a series") {
+            check(app_->downloads, [this] { app_->downloads.trashSeries(kBebop); });
+            QTRY_VERIFY(App::row(app_->downloads.completed(), kBebop)); // with its row
+        } else if (what == u"several series") {
+            const auto other = pathOf(kDandadan, 1);
+            const auto ids = f_.finishedIds(kBebop) + f_.finishedIds(kDandadan);
+            check(app_->downloads, [&] { app_->downloads.trashEpisodes(ids); });
+            QVERIFY(isThere(kDandadan, 1));
+            QCOMPARE(pathOf(kDandadan, 1), other);
+            for (const auto& slug : {kBebop, kDandadan}) {
+                QTRY_VERIFY(App::row(app_->downloads.completed(), slug));
+            }
+        } else if (what == u"a mark") {
+            check(page, [&page] { page.markWatchedThrough(2); });
+            QCOMPARE((*f_.library->episode(slug, 1))->state, library::WatchState::Unwatched);
+        } else {
+            check(page, [&page] { page.trashFile(1); });
+        }
+    }
+
+    // Almacenamiento, the first one to look, tells the rest: nothing counts as on disk.
+    void whatAlmacenamientoMissesIsMissedEverywhere() {
+        QTRY_COMPARE(app_->storage.episodesText(), u"5 episodios en disco"_s);
+        disk_->unplug(u"an empty mount point"_s);
+        app_->storage.readDisk();
+        QTRY_VERIFY(app_->storage.diskGone());
+        QTRY_COMPARE(app_->storage.episodesText(), u"0 episodios en disco"_s);
+        QCOMPARE(app_->library.absence(pathOf(kBebop, 1)), FileState::Away);
+    }
+
+    // Copia de seguridad: what is on a disk that is not there is in its folder; the rest is not.
+    void whatIsOnTheDiskIsNotMissingFromItsFolder() {
+        QVERIFY(f_.library->setEpisodeFile(kDandadan, 2, f_.root->filePath(u"gone.mp4"_s), 5));
+        stop();
+        disk_->unplug(u"an empty mount point"_s);
+        start();
+        QTRY_COMPARE(app_->backup.missingEpisodes(), 1);
     }
 
     // An empty mount point shows the system's disk: it is not offered as the new one.

@@ -48,9 +48,9 @@ void NoticeActions::run(const QString& text) const {
         reveal(target.items.first());
         return;
     case Kind::Folder:
-        if (!host_.openFolder()) {
+        if (const auto why = host_.openFolder(); !why.isEmpty()) {
             host_.showDownloads();
-            host_.say(QStringLiteral("La carpeta de descargas no está disponible."), true);
+            host_.say(why, true);
         }
         return;
     case Kind::Retry:
