@@ -1,6 +1,8 @@
 #include "focus_path.h"
 
 #include <QKeyEvent>
+#include <QMetaMethod>
+#include <QMetaProperty>
 #include <QQmlContext>
 #include <QQmlEngine>
 
@@ -121,6 +123,7 @@ bool FocusPath::eventFilter(QObject* /*watched*/, QEvent* event) {
 
 void FocusPath::reveal() {
     revealing_ = false;
+    disconnect(settled_);
     const auto* item = window_->activeFocusItem();
     if (!item || !modality_->keyboard()) {
         return;
@@ -129,9 +132,18 @@ void FocusPath::reveal() {
         const auto* content = outer->inherits("QQuickFlickable")
                                   ? outer->property("contentItem").value<QQuickItem*>()
                                   : nullptr;
-        if (content && content->isAncestorOf(item) && outer->height() > 0) {
-            bringIntoView(item, outer, tabs_height_);
+        if (!content || !content->isAncestorOf(item) || outer->height() <= 0) {
+            continue;
         }
+        if (outer->property("settling").toBool()) {
+            const auto* view = outer->metaObject();
+            settled_ =
+                connect(outer, view->property(view->indexOfProperty("settling")).notifySignal(),
+                        this, metaObject()->method(metaObject()->indexOfMethod("reveal()")),
+                        Qt::SingleShotConnection);
+            return;
+        }
+        bringIntoView(item, outer, tabs_height_);
     }
 }
 

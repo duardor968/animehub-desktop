@@ -45,6 +45,7 @@ private slots:
                 }
                 Flickable {
                     id: page
+                    property bool settling: false
                     width: 300; height: 300; visible: !list.visible
                     contentHeight: 1000
                     Stop { objectName: "first"; y: 0 }
@@ -122,6 +123,29 @@ private slots:
         list_->setProperty("contentY", 400);
         row(9)->forceActiveFocus(Qt::TabFocusReason);
         QTRY_COMPARE(row(9)->mapToScene({}).y(), 116.0);
+    }
+
+    void whatIsOnItsWayIsLookedForWhereItGoes() {
+        list_->setVisible(false);
+        page_->setProperty("settling", true);
+        auto* first = page_->findChild<QQuickItem*>(QStringLiteral("first"));
+        auto* low = page_->findChild<QQuickItem*>(QStringLiteral("low"));
+        QVERIFY(first && low);
+        QTest::keyClick(window_, Qt::Key_Tab);
+        QCOMPARE(focused(), QStringLiteral("first"));
+        QTest::keyClick(window_, Qt::Key_Tab);
+        QCOMPARE(focused(), QStringLiteral("low"));
+        QCoreApplication::processEvents();
+        QCOMPARE(page_->property("contentY").toReal(), 0.0);
+        low->setY(400);
+        page_->setProperty("settling", false);
+        QCOMPARE(page_->property("contentY").toReal(), 146.0); // 400 + 30 + 16 - 300
+        // Once: what is looked at afterwards stays.
+        page_->setProperty("contentY", 0);
+        page_->setProperty("settling", true);
+        page_->setProperty("settling", false);
+        QCoreApplication::processEvents();
+        QCOMPARE(page_->property("contentY").toReal(), 0.0);
     }
 
     void thePointerMovesNothing() {
