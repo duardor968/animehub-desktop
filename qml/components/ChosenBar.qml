@@ -8,9 +8,11 @@ import AnimeHub.Controls
 // last, in blue, before its «⋯» (`overflow`). What does not fit goes to that one: `yields`, the first
 // one first, and then «Seleccionar todo», which the page's menu offers while `every.folded`.
 //
-// Nothing moves under the hand: until the pointer leaves the bar, what was pressed (`hand`) stays at
-// its pixel, and the rest comes and goes around it. A piece that has no more use once pressed says
-// `wanted: applies || hand === it` and `enabled: applies`.
+// Nothing moves under the hand: until the pointer leaves the bar or gives way to the keyboard, what
+// it pressed (`hand`) stays at its pixel, and the rest comes and goes around it. A piece that has no
+// more use once pressed says `wanted: applies || hand === it` and `enabled: applies || hand !== it`:
+// without a hand on it, it leaves as any piece of a Bar, which passes its keyboard on to the next one,
+// and one that is off has none to pass.
 Item {
     id: root
 
@@ -55,6 +57,8 @@ Item {
         id: over
         onHoveredChanged: if (!hovered) root.hand = null
     }
+    readonly property bool pointing: InputModality.pointing
+    onPointingChanged: if (!pointing) hand = null
     readonly property Item pressed: actions.find(piece => piece.pressed === true) ?? null
     onPressedChanged: {
         if (pressed === null || !over.hovered || InputModality.keyboard)
@@ -126,7 +130,7 @@ Item {
         Button {
             id: every
             wanted: !root.everything || root.hand === every
-            enabled: !root.everything
+            enabled: !root.everything || root.hand !== every
             flat: true
             text: "Seleccionar todo"
             onClicked: root.everythingChosen()

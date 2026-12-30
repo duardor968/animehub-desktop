@@ -1276,6 +1276,14 @@ def downloads_select_steady(app):
         app.until("none chosen", lambda: not app.sees(**PICKED))
         expect(on_top() == before, f"and so does letting go of them: {on_top()}")
 
+    # The keyboard after the pointer, which is still in the bar: what it pressed has no hand on it now.
+    app.js("window.width = 1366")
+    app.settle()
+    app.click(**row(SECOND), held="Ctrl")
+    app.click("Pausar", in_=PICKED)
+    hands_on(app, PICKED, "Reanudar", "Más opciones")
+    hands_on(app, PICKED, "Pausar", "Reanudar")
+
 
 def half_downloaded(run, profile):
     """Three series in pause, the first two with an episode half way."""
@@ -1509,6 +1517,45 @@ def downloads_select_empty(app):
     app.key("Return")
     app.until("none for later", lambda: not series_in(app, "Más tarde"))
     lands(series_in(app, "A continuación")[-1], "A continuación")
+
+
+def hands_on(app, bar, label, neighbour):
+    """Pressed with the keyboard, a button of the bar that has no more use goes, and the keyboard to
+    the one next to it, in its frame."""
+    for _ in range(80):
+        if held(app) == label:
+            break
+        app.key("Tab")
+    expect(held(app) == label, f"the keyboard on «{label}», not on {held(app)}")
+    app.key("Return")
+    app.until(f"«{label}» goes", lambda: not app.sees(label, role="Button", in_=bar))
+    app.settle()
+    expect(held(app) == neighbour and app.focus()["framed"],
+           f"from «{label}» to «{neighbour}», not {app.focus()}")  # fmt: skip
+
+
+@flow("downloads-select-bar", transfers=True, prepare=long_queue,
+      settings={"downloads/queueRunning": "false"})  # fmt: skip
+def downloads_select_bar(app):
+    """What leaves the bar once pressed with the keyboard leaves it to its neighbour."""
+    app.js("window.width = 1366; window.height = 768")
+    app.page("Descargas")
+    line, done = series_in(app, "A continuación"), series_in(app, "Completadas")
+    app.click(**row(line[2]), held="Ctrl")
+    app.send("away")
+    app.settle()
+    hands_on(app, PICKED, "Mover al principio", "Reanudar")
+    expect(app.js("window.app.downloads.headerSlug") == slugify(line[2]), "and it does what it says")
+    hands_on(app, PICKED, "Seleccionar todo", "Reanudar")
+    expect(app.sees(f"{len(line) + 1} animes", in_=PICKED), "all of them, with the one on top")
+    hands_on(app, PICKED, "Reanudar", "Más opciones")
+    app.key("Esc")
+    app.until("none chosen", lambda: not app.sees(**PICKED))
+
+    app.click(**row(done[1], "Completadas"), held="Ctrl")
+    app.send("away")
+    app.settle()
+    hands_on(app, PICKED, "Seleccionar todo", "Quitar…")
 
 
 @flow("downloads-select-out", transfers=True, prepare=half_downloaded,
@@ -3970,6 +4017,16 @@ def choose_all(app):
     app.click("Inicio", role="ListItem")
     app.key("Ctrl+A")
     expect(not app.sees(in_=CHOSEN), "nothing chosen out of the posters")
+    # From the bar the keyboard goes to what is next to it.
+    app.js("app.library.search = ''")
+    app.click("Animes", role="ListItem")
+    app.click(like="Fuyu no Denwa", in_=WORKS, held="Ctrl")
+    app.send("away")
+    app.settle()
+    hands_on(app, CHOSEN, "Seleccionar todo", "Añadir a favoritos")
+    expect(app.sees(like=f"{total} animes", in_=CHOSEN), "all of them")
+    app.key("Esc")
+    app.click("Inicio", role="ListItem")
     # The bar rises from the foot of the page, and leaves the same way with what it said.
     app.js("app.library.search = ''")
     app.click("Animes", role="ListItem")

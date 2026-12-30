@@ -25,7 +25,7 @@ ChosenBar {
         property string said
 
         wanted: applies || root.hand === main
-        enabled: applies
+        enabled: applies || root.hand !== main
         width: implicitWidth - root.lacking
         highlighted: true
         text: applies ? root.selection.mainText : said
@@ -40,7 +40,7 @@ ChosenBar {
     Button {
         id: first
         wanted: root.inLine && root.selection.canMoveFirst || root.hand === first
-        enabled: root.selection.canMoveFirst
+        enabled: root.selection.canMoveFirst || root.hand !== first
         flat: true
         text: "Mover al principio"
         onClicked: root.selection.moveFirst()
@@ -48,7 +48,7 @@ ChosenBar {
     Button {
         id: pause
         wanted: root.inLine && root.selection.canPause || root.hand === pause
-        enabled: root.selection.canPause
+        enabled: root.selection.canPause || root.hand !== pause
         flat: true
         text: "Pausar"
         onClicked: root.selection.pause()
