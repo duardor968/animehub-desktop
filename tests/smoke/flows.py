@@ -146,6 +146,7 @@ def downloads(app):
     app.click(f"Pausar, {FIRST}")
     app.until("the first series pauses", lambda: set(states(app, FIRST).values()) == {"paused"})
     app.until("the next one starts", lambda: "downloading" in states(app, SECOND).values())
+    time.sleep(0.6)  # with little movement nothing else takes as long as a press is lost there
     app.click(f"Reanudar, {FIRST}")
     app.until("it waits its turn again", lambda: set(states(app, FIRST).values()) == {"queued"})
 
@@ -388,6 +389,7 @@ def downloads_steady(app):
     app.click("Reanudar cola")
     app.until("it goes on again", lambda: app.sees(f"Pausar, {THIRD}"))
     before = edges("Pausar")
+    time.sleep(0.6)  # as long as a press is lost after a series comes
     app.click(f"Pausar, {THIRD}")
     app.until("the row pauses", lambda: app.sees(f"Reanudar, {THIRD}"))
     expect(edges("Reanudar") == before, f"as wide as before: {before}, now {edges('Reanudar')}")
