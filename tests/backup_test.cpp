@@ -227,25 +227,25 @@ class BackupTest : public QObject {
         const auto database = Database::open(libraryPath(data));
         QVERIFY(database);
         const auto upTo300 = u"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n "
-                             "WHERE i < 300) "_s;
+                             u"WHERE i < 300) "_s;
         for (const auto& sql : {
                  upTo300 + u"INSERT INTO franchise (title) SELECT 'Franquicia ' || i || "
-                           "' de la biblioteca de siempre' FROM n"_s,
+                           u"' de la biblioteca de siempre' FROM n"_s,
                  u"INSERT INTO franchise_member (franchise_id, slug) SELECT (SELECT COUNT(*) FROM "
-                 "anime AS before WHERE before.slug < anime.slug) / 3 + 1, slug FROM anime"_s,
+                 u"anime AS before WHERE before.slug < anime.slug) / 3 + 1, slug FROM anime"_s,
                  u"INSERT INTO media_file (path, path_key) SELECT 'D:/Anime/' || slug || '/' || "
-                 "number || '.mkv', slug || '/' || number FROM episode"_s,
+                 u"number || '.mkv', slug || '/' || number FROM episode"_s,
                  u"INSERT INTO episode_file (slug, number, file_id) SELECT slug, number, id FROM "
-                 "episode JOIN media_file ON path_key = slug || '/' || number"_s,
+                 u"episode JOIN media_file ON path_key = slug || '/' || number"_s,
                  u"INSERT INTO viewing (slug, number, source, started_at, ended_at) SELECT slug, "
-                 "number, 'player', 1, 2 FROM episode WHERE state = 2"_s,
+                 u"number, 'player', 1, 2 FROM episode WHERE state = 2"_s,
                  u"INSERT INTO up_next (slug, number, added_at) SELECT slug, number, 1 FROM "
-                 "episode WHERE state = 0"_s,
+                 u"episode WHERE state = 0"_s,
                  u"INSERT INTO personal_exclusion (slug) SELECT slug FROM anime LIMIT 5"_s,
                  u"INSERT INTO anilist_match (slug, state, manual, checked_at) SELECT slug, "
-                 "'linked', 1, 1 FROM anime"_s,
+                 u"'linked', 1, 1 FROM anime"_s,
                  u"INSERT INTO anime_relation (source_slug, target_slug) SELECT a.slug, b.slug "
-                 "FROM anime AS a, anime AS b LIMIT 900"_s,
+                 u"FROM anime AS a, anime AS b LIMIT 900"_s,
              }) {
             const auto done = (*database)->run(sql);
             QVERIFY2(done, done ? "" : qPrintable(done.error().message));
@@ -1290,9 +1290,9 @@ private slots:
             const auto database = Database::open(libraryPath(data_));
             QVERIFY((*database)->run(
                 u"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) "
-                "INSERT INTO anime (slug, title) SELECT 'visto-' || i, 'Visto' FROM n"_s));
+                u"INSERT INTO anime (slug, title) SELECT 'visto-' || i, 'Visto' FROM n"_s));
             QVERIFY((*database)->run(u"INSERT INTO anilist_match (slug, state, checked_at) SELECT "
-                                     "slug, 'missing', 1 FROM anime WHERE in_library = 0"_s));
+                                     u"slug, 'missing', 1 FROM anime WHERE in_library = 0"_s));
         }
         breakPageOf(data_, table);
         const auto rescue = findRescue(data_);
@@ -1327,16 +1327,16 @@ private slots:
             << u"INSERT INTO anime (slug, title, in_library) VALUES ('nueva', 'Nueva', 1)"_s;
         QTest::newRow("an episode seen again")
             << u"INSERT INTO viewing (slug, number, source, started_at, ended_at) VALUES "
-               "('actual-1', 1, 'player', 3, 4)"_s;
+               u"('actual-1', 1, 'player', 3, 4)"_s;
         QTest::newRow("up next")
             << u"INSERT INTO up_next (slug, number, added_at) SELECT slug, number, 1 FROM episode "
-               "WHERE state = 2 LIMIT 1"_s;
+               u"WHERE state = 2 LIMIT 1"_s;
         QTest::newRow("a franchise") << u"INSERT INTO franchise (title) VALUES ('Nueva')"_s;
         QTest::newRow("out of a franchise")
             << u"INSERT INTO franchise_member (franchise_id, slug, included) VALUES (300, "
-               "'actual-1', 0)"_s;
+               u"'actual-1', 0)"_s;
         QTest::newRow("left out") << u"INSERT INTO personal_exclusion (slug) SELECT slug FROM "
-                                     "anime ORDER BY rowid DESC LIMIT 1"_s;
+                                     u"anime ORDER BY rowid DESC LIMIT 1"_s;
         QTest::newRow("a file")
             << u"INSERT INTO media_file (path, path_key) VALUES ('D:/x.mkv', 'x')"_s;
         QTest::newRow("a file linked")
@@ -1350,7 +1350,7 @@ private slots:
         {
             const auto database = Database::open(libraryPath(data_));
             QVERIFY((*database)->run(u"UPDATE episode SET state = 1 WHERE slug = 'actual-2' AND "
-                                     "number = 20"_s));
+                                     u"number = 20"_s));
             QVERIFY(
                 (*database)->run(u"UPDATE anilist_match SET manual = 0 WHERE slug = 'actual-1'"_s));
         }
@@ -1785,7 +1785,7 @@ private slots:
                 (*database)->run(u"UPDATE anime SET refreshed_at = 5, episodes_synced_at = 6"_s));
             QVERIFY((*database)->run(u"INSERT INTO maintenance (name, done_at) VALUES "
                                      "('changes.until/2026-12-24T14:30:00.000Z', 7), "
-                                     "('changes.work/obra', 8)"_s));
+                                     u"('changes.work/obra', 8)"_s));
         }
         QVERIFY(turn());
         QCOMPARE(copiesIn(data_).size(), 2);
