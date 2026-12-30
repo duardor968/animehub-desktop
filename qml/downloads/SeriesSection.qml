@@ -199,7 +199,10 @@ Column {
                 root.shifting = false
         }
     }
+    // Out of sight they are there at once: nothing would draw their way, nor end it.
     function shift() {
+        if (!view.visible || Tokens.unseen)
+            return
         shifting = true
         shifted.restart()
         if (series.count === 0)

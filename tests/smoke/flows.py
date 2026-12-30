@@ -1558,6 +1558,55 @@ def downloads_select_bar(app):
     hands_on(app, PICKED, "Seleccionar todo", "Quitar…")
 
 
+@flow("downloads-select-again", transfers=True, prepare=long_queue,
+      settings={"downloads/queueRunning": "false"})  # fmt: skip
+def downloads_select_again(app):
+    """What is taken back and out again at once leaves nothing behind, nothing moves while the page is
+    out of sight, and the keyboard given to a row is not taken from who has it later."""
+    def placed():
+        return app.js("parts.every(part => !part.shifting && part.tall === part.due)", name="downloadsPage", hidden=True)
+
+    def still():
+        return placed() and app.js("returned === null", name="downloadsPage", hidden=True)
+
+    app.page("Descargas")
+    later = series_in(app, "Más tarde")
+    slug = slugify(later[0])
+    app.js(f"window.app.later.remove('{slug}'); window.app.later.catchUp()")
+    app.until("it goes", lambda: still() and series_in(app, "Más tarde") == later[1:])
+    app.js(f"window.undoLast(); window.app.later.remove('{slug}'); window.app.later.catchUp()")
+    app.until("the page rests", still)
+    expect(series_in(app, "Más tarde") == later[1:], "out again")
+    app.key("Ctrl+z")
+    app.until("and back", lambda: still() and series_in(app, "Más tarde") == later)
+
+    app.page("Biblioteca")
+    app.js(f"window.app.later.remove('{slug}'); window.app.later.catchUp()")
+    expect(placed(), "all of it in its place at once behind another page")
+    app.js("window.undoLast()")
+    expect(placed(), "and as it comes back")
+    app.until("nothing left behind", still)
+    app.page("Descargas")
+    expect(series_in(app, "Más tarde") == later, "where it was")
+
+    # Its row goes behind a question, and the keyboard to the one next to it.
+    app.click(**row(later[0], "Más tarde"), held="Ctrl")
+    app.key("Menu")
+    app.js(f"window.app.later.remove('{slug}'); window.app.later.catchUp()")
+    app.key("Esc")
+    app.until("on the next one", lambda: held(app).startswith(f"{later[1]},"))
+    app.js("forceActiveFocus(Qt.TabFocusReason)", label="Descargas", role="PageTab")
+    app.js("contentY = 0", **DOWNLOADS)
+    app.settle()
+    app.key("Ctrl+,")
+    expect(app.sees(name="settingsDialog"), "Ajustes")
+    app.key("Esc")
+    app.until("Ajustes closes", lambda: not app.sees(name="settingsDialog"))
+    app.settle()
+    expect(held(app) == "Descargas", f"the keyboard back on the tab, not on {held(app)}")
+    expect(app.js("contentY", **DOWNLOADS) == 0, "without going by the row, which the page would follow")
+
+
 @flow("downloads-select-out", transfers=True, prepare=half_downloaded,
       settings={"downloads/queueRunning": "false"})  # fmt: skip
 def downloads_select_out(app):

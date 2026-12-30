@@ -339,7 +339,9 @@ Item {
     }
     // Chosen, it goes by hand: the page stays, and what is under it comes up.
     function taken(row) { return (row as SeriesRow)?.chosen === true }
-    function anchorGone(rows, row, index) {
+    function gone(rows, row, index) {
+        if (returned !== null)
+            returned = returned.filter(one => one !== row)
         if (row !== anchor)
             return
         if (pointed || taken(row))
@@ -386,13 +388,12 @@ Item {
     function showReturned() {
         if (returned === null)
             return
-        const rows = returned.filter(row => row !== null)
         layOut()
-        const ends = rows.map(row => ({ top: topOf(row), bottom: topOf(row) + row.headHeight }))
+        const ends = returned.map(row => ({ top: topOf(row), bottom: topOf(row) + row.headHeight }))
         const top = scroll.contentY + Tokens.topBarHeight + 16
         const bottom = scroll.contentY + scroll.height - scroll.pinnedBottom - 16
         chasing = chasing || !ends.some(end => end.top >= top && end.bottom <= bottom)
-        if (!chasing || rows.length === 0) {
+        if (!chasing || ends.length === 0) {
             returned = null
             return
         }
@@ -557,7 +558,7 @@ Item {
                 onStepped: way => page.step(section, way)
                 onReordered: page.release()
                 onRowCame: row => page.came(row)
-                onRowGone: (row, index) => page.anchorGone(section.repeater, row, index)
+                onRowGone: (row, index) => page.gone(section.repeater, row, index)
                 steady: (first, last, left) => {
                     const row = section.rowAt(first)
                     const at = section.indexHolding(page.anchor)
@@ -647,7 +648,7 @@ Item {
                 }
                 Repeater {
                     id: pendingRows
-                    onItemRemoved: (index, item) => page.anchorGone(pendingRows, item, index)
+                    onItemRemoved: (index, item) => page.gone(pendingRows, item, index)
                     model: page.pending && !page.pendingFolded ? page.library.downloadShelf : null
                     delegate: PendingRow {
                         width: sections.width
