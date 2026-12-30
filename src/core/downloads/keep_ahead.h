@@ -112,9 +112,13 @@ public:
     library::Stored<int> bringBack(const BinnedEpisodes& binned, bool stay = true);
     // The trips to the bin not told yet, those of an earlier session included; told from now on.
     [[nodiscard]] QList<BinnedEpisodes> takeUntold();
-    // Looks at the work at once, after a mark by hand, and returns what that sent to the bin for
-    // the notice of the mark: binned() says nothing of it.
-    std::optional<BinnedEpisodes> lookNow(const QString& slug);
+    // Looks at the work once its disks answer, which is at once when they are awake, after a mark
+    // by hand; `then` is given what that sent to the bin, for the notice of the mark: binned()
+    // says nothing of it. Of several marks that wait, the last one is told of all.
+    using Told = std::function<void(const std::optional<BinnedEpisodes>&)>;
+    void lookNow(const QString& slug, Told then);
+    // A trip to the bin that nobody told after all: see takeUntold().
+    void leaveUntold(const BinnedEpisodes& episodes);
     // The mark was undone: what was queued since that look, and the rule no longer asks for,
     // leaves the queue as if it had never been in it. A finished video stays.
     void takeBack(const QString& slug);
@@ -177,8 +181,17 @@ private:
     };
 
     void later(const QString& slug);
+    // Does `act` with the works that `which` gives, those of each disk once it answers: one that
+    // never does keeps no other. `what` tells it from the rest that waits.
+    void onceTheirDisksAnswer(const QString& what, const std::function<QStringList()>& which,
+                              const std::function<void(const QStringList&)>& act);
+    // The folders of the videos of a work, and the one its downloads go to.
+    [[nodiscard]] QStringList foldersOf(const QString& slug) const;
+    // Where the disks of those are.
+    [[nodiscard]] QString disksOf(const QString& slug) const;
     // The works that changed, a few in each turn of the event loop.
     void lookAtDue();
+    void lookAtThese(const QStringList& slugs);
     [[nodiscard]] library::Stored<Episodes> episodesOf(const QString& slug) const;
     // Into `read_`, in a number of queries that does not depend on the works.
     library::Stored<void> readEpisodes(const QStringList& slugs);
@@ -208,6 +221,7 @@ private:
     [[nodiscard]] bool wouldHide(const QString& directory, const Work& work);
     // The disks may not be the ones they were: what waited for one is looked at.
     void disksChanged();
+    void disksOfChanged(const QString& slug);
     // Looks at the work again in a while: something in its folder is being written.
     void lookAgain(const QString& slug);
     void refuse(const QString& slug, Work& work, double number);

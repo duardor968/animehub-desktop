@@ -239,6 +239,15 @@ bool begun(const library::EpisodeRecord& episode) {
     return episode.state != WatchState::Unwatched || episode.positionMs > 0;
 }
 
+// A mark, and what the rule sent to the bin with it.
+QString binnedText(const QString& mark, const downloads::BinnedEpisodes& gone) {
+    return mark + QStringLiteral(". ") +
+           (gone.count == 1
+                ? QStringLiteral("1 movido a la Papelera")
+                : QStringLiteral("%1 movidos a la Papelera").arg(display::count(gone.count))) +
+           QStringLiteral(" · ") + display::bytes(gone.bytes);
+}
+
 } // namespace
 
 AnimeView::AnimeView(Services services, QObject* parent)
@@ -1879,25 +1888,16 @@ AnimeView::change(const std::function<library::Stored<void>()>& act) {
 void AnimeView::offerUndo(const QString& text, library::WorkChange change) {
     // What the change sends to the bin by itself goes in its notice and comes back with it, and
     // what it queues by itself leaves the queue.
-    const auto binned = services_.keepAhead ? services_.keepAhead->lookNow(slug_) : std::nullopt;
-    if (!binned) {
-        undo_ = [this, change = std::move(change)] {
+    const auto binned = std::make_shared<std::optional<downloads::BinnedEpisodes>>();
+    undo_ = [this, text, change = std::move(change), binned] {
+        if (!binned->has_value()) {
             takeBack(change);
             if (services_.keepAhead) {
                 services_.keepAhead->takeBack(change.slug);
             }
-        };
-        emit undoable(text);
-        return;
-    }
-    const auto told =
-        text + QStringLiteral(". ") +
-        (binned->count == 1
-             ? QStringLiteral("1 movido a la Papelera")
-             : QStringLiteral("%1 movidos a la Papelera").arg(display::count(binned->count))) +
-        QStringLiteral(" · ") + display::bytes(binned->bytes);
-    undo_ = [this, told, change = std::move(change), gone = *binned] {
-        bringBack(told, gone.files, [this, change, gone] {
+            return;
+        }
+        bringBack(binnedText(text, **binned), (*binned)->files, [this, change, gone = **binned] {
             const bool undone = report(services_.library.undo(change).transform([](bool) {}));
             const bool restored =
                 sayRestored(services_.keepAhead->bringBack(gone, false), gone.files);
@@ -1905,7 +1905,29 @@ void AnimeView::offerUndo(const QString& text, library::WorkChange change) {
             return undone && restored;
         });
     };
-    emit undoable(told);
+    if (services_.keepAhead) {
+        // While its disk sleeps the mark is told without it, and again once it is known. Undone by
+        // then, or with something else in its place, what did go is told apart.
+        const auto late = std::make_shared<bool>(false);
+        services_.keepAhead->lookNow(
+            slug_, [this, text, late, rule = services_.keepAhead, mark = std::weak_ptr(binned)](
+                       const std::optional<downloads::BinnedEpisodes>& gone) {
+                const auto known = mark.lock();
+                if (!gone) {
+                    return;
+                }
+                if (!known) {
+                    rule->leaveUntold(*gone);
+                    return;
+                }
+                *known = gone;
+                if (*late) {
+                    emit undoable(binnedText(text, *gone));
+                }
+            });
+        *late = true;
+    }
+    emit undoable(binned->has_value() ? binnedText(text, **binned) : text);
 }
 
 void AnimeView::takeBack(const library::WorkChange& change) {

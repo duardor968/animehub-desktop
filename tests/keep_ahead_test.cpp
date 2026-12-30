@@ -1769,7 +1769,7 @@ private slots:
             kFrieren, [this] { return library_->markWatchedThrough(kFrieren, 3); });
         QVERIFY(marked);
         beside_.clear();
-        const auto binned = keep_->lookNow(kFrieren);
+        const auto binned = lookNow(kFrieren);
         QVERIFY(binned);
         QCOMPARE(binned->count, 2);
         QCOMPARE(binned->bytes, 300);
@@ -1785,7 +1785,91 @@ private slots:
         QCOMPARE(refused(), QStringList{});
         watch(2);
         QVERIFY(!QFile::exists(pathOf(1))); // as it would have the first time
-        QVERIFY(!keep_->lookNow(kBebop));
+        QVERIFY(!lookNow(kBebop));
+    }
+
+    // Red zone: a mark by hand looks at the disk there is now, not at the last one it saw.
+    void aMarkByHandBinsNothingOfACopy() {
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        store(1);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1, .binWatched = true}));
+        settle();
+        const auto path = pathOf(1);
+        QCOMPARE(f_.manager->disks().file(path), library::FileState::Here);
+        disk.unplug(u"another disk"_s);
+        QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+        QFile copy(path);
+        QVERIFY(copy.open(QIODevice::WriteOnly) && copy.write("another") > 0);
+        copy.close();
+        QVERIFY(f_.library->setWatchState(kFrieren, 1, WatchState::Watched));
+        QCOMPARE(lookNow(kFrieren).has_value(), false);
+        QVERIFY(QFile::exists(path));
+        disk.plug();
+        settle();
+    }
+
+    // However much changes while a disk sleeps, it is asked once.
+    void aDiskThatSleepsIsAskedOnce() {
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        store(1);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        settle();
+        disk.hang();
+        const auto answer = qScopeGuard([&disk] { disk.answer(); });
+        for (int change = 0; change < 3; ++change) {
+            library_->announce(kFrieren);
+            QCoreApplication::processEvents();
+            QTRY_VERIFY(disk.waiting() > 0);
+        }
+        QCOMPARE(disk.waiting(), 1);
+        disk.answer();
+        settle();
+        disk.hang();
+        QStringList told;
+        for (const auto& mark : {u"first"_s, u"last"_s}) {
+            keep_->lookNow(kFrieren, [&told, mark](const auto&) { told.append(mark); });
+        }
+        QTRY_VERIFY(disk.waiting() > 0);
+        QCOMPARE(disk.waiting(), 1);
+        disk.answer();
+        QTRY_COMPARE(told, QStringList{u"last"_s});
+    }
+
+    // Its disks may answer before those of the rest of the library: nobody knows yet what was
+    // deleted, and the next one still takes its place.
+    void theRuleLooksAgainOnceTheDisksAreKnown() {
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        store(1);
+        store(2);
+        const auto other = disk.place() + u"/Other"_s;
+        QVERIFY(QDir().mkpath(other));
+        QFile video(other + u"/1.mp4"_s);
+        QVERIFY(video.open(QIODevice::WriteOnly) && video.write("video") > 0);
+        video.close();
+        QVERIFY(f_.library->setEpisodeFile(kBebop, 1, video.fileName(), 5));
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        keep_.reset();
+        QVERIFY(QFile::remove(pathOf(1)));
+        disk.hang(other);
+        const auto answer = qScopeGuard([&disk] { disk.answer(); });
+        f_.restart();
+        f_.manager->setQueueRunning(false);
+        makeKeepAhead();
+        QTRY_VERIFY(disk.waiting() > 0);
+        for (int turn = 0; turn < 8; ++turn) {
+            QTRY_COMPARE(util::pool().activeThreadCount(), disk.waiting());
+            QCoreApplication::processEvents();
+        }
+        QVERIFY(!f_.manager->disks().ready());
+        disk.answer();
+        settle();
+        library_->verifyFiles();
+        settle();
+        QCOMPARE(queued(), (QList<double>{3}));
     }
 
     // Undone, a mark takes out of the queue what it put there, whatever became of it since, and
@@ -1818,7 +1902,7 @@ private slots:
         const auto marked = library_->change(
             kFrieren, [this] { return library_->markWatchedThrough(kFrieren, 4); });
         QVERIFY(marked);
-        QVERIFY(!keep_->lookNow(kFrieren));
+        QVERIFY(!lookNow(kFrieren));
         QCOMPARE(queued(), (QList<double>{5, 6, 7}));
         QVERIFY(f_.enqueueMany(kFrieren, {9}));
         f_.manager->pause(taskId(7));
@@ -1861,7 +1945,7 @@ private slots:
         const auto marked = library_->change(
             kFrieren, [this] { return library_->markWatchedThrough(kFrieren, 4); });
         QVERIFY(marked);
-        QVERIFY(!keep_->lookNow(kFrieren));
+        QVERIFY(!lookNow(kFrieren));
         QCOMPARE(queued(), (QList<double>{5, 6, 7}));
         const auto sixth = taskId(6);
         if (how == u"forced") {
@@ -1913,7 +1997,7 @@ private slots:
         const auto marked = library_->change(
             kFrieren, [this] { return library_->markWatchedThrough(kFrieren, 3); });
         QVERIFY(marked);
-        QVERIFY(!keep_->lookNow(kFrieren));
+        QVERIFY(!lookNow(kFrieren));
         QCOMPARE(queued(), QList<double>{5});
         const auto again = taskId(5);
         QVERIFY(again != finished.id);
@@ -1946,13 +2030,13 @@ private slots:
         QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
         settle();
         QVERIFY(library_->markWatched(kFrieren, 1));
-        QVERIFY(!keep_->lookNow(kFrieren));
+        QVERIFY(!lookNow(kFrieren));
         QCOMPARE(queued(), (QList<double>{2, 3}));
         QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
         const auto marked = library_->change(
             kFrieren, [this] { return library_->markWatchedThrough(kFrieren, 5); });
         QVERIFY(marked);
-        QVERIFY(!keep_->lookNow(kFrieren));
+        QVERIFY(!lookNow(kFrieren));
         QCOMPARE(queued(), (QList<double>{2, 3, 6}));
         QVERIFY(library_->undo(*marked));
         keep_->takeBack(kFrieren);
@@ -1972,7 +2056,7 @@ private slots:
         const auto marked =
             library_->change(kFrieren, [this] { return library_->markWatched(kFrieren, 2); });
         QVERIFY(marked);
-        QVERIFY(!keep_->lookNow(kFrieren));
+        QVERIFY(!lookNow(kFrieren));
         QCOMPARE(queued(), (QList<double>{3, 4}));
         const auto third = taskId(3);
         QVERIFY(library_->undo(*marked));
@@ -1991,7 +2075,7 @@ private slots:
         const auto marked =
             library_->change(kFrieren, [this] { return library_->markWatched(kFrieren, 1); });
         QVERIFY(marked);
-        QVERIFY(!keep_->lookNow(kFrieren));
+        QVERIFY(!lookNow(kFrieren));
         QCOMPARE(queued(), (QList<double>{2, 3}));
         f_.manager->moveToLater({taskId(3)});
         QVERIFY(library_->undo(*marked));
@@ -2349,6 +2433,14 @@ private:
     void watch(double number) {
         QVERIFY(library_->markWatched(kFrieren, number));
         settle();
+    }
+
+    // What the look after a mark by hand sent to the bin, once its disks have answered.
+    std::optional<BinnedEpisodes> lookNow(const QString& slug) {
+        std::optional<std::optional<BinnedEpisodes>> told;
+        keep_->lookNow(slug, [&told](const auto& gone) { told = gone; });
+        [&] { QTRY_VERIFY(told); }();
+        return told.value_or(std::nullopt);
     }
 
     [[nodiscard]] QList<double> queued() const {

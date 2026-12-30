@@ -1624,7 +1624,8 @@ private slots:
     // A disk that does not answer stops nothing: the pages go on, with what was known of it.
     void aDiskThatDoesNotAnswerDoesNotStopTheWindow() {
         QVERIFY(app_->library.markWatched(kBebop, 1));
-        app_->keep.lookNow(kFrieren); // the rule may have the last download still to look at
+        app_->keep.lookNow(
+            kFrieren, [](const auto&) {}); // the rule may have the last download still to look at
         disk_->hang();
         const auto answer = qScopeGuard([this] { disk_->answer(); });
         app_->downloads.setWindowShown(false);
@@ -1966,6 +1967,7 @@ private slots:
             done = [this] { return volumes().size() == 2; };
         }
         QSignalSpy awaited(&f_.manager->disks().requests(), &library::DiskRequests::awaited);
+        quiet(); // nothing of before asks the disk
         const auto there = filesNow();
         disk_->hang();
         act();
@@ -1979,6 +1981,282 @@ private slots:
         if (what.startsWith(u"trash")) {
             QCOMPARE(QFile::exists(pathOf(kBebop, 2)), what != u"trash series");
         }
+    }
+
+    // A mark is there at once, and what the rule does with it comes when the disk answers.
+    void aMarkDoesNotWaitForTheDiskOfTheRule() {
+        quiet();
+        disk_->hang();
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        auto& page = *app_->pages[kFrieren];
+        QSignalSpy undoable(&page, &app::AnimeView::undoable);
+        page.markWatched(1);
+        QCOMPARE(undoable.size(), 1);
+        QCOMPARE((*f_.library->episode(kFrieren, 1))->state, library::WatchState::Watched);
+        QTRY_VERIFY(disk_->waiting() > 0);
+        QVERIFY(!f_.taskFor(kFrieren, 3));
+        QCOMPARE(disk_->answer(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kFrieren, 3), kDownloadTestTimeout);
+    }
+
+    // Two marks while the disk sleeps: what they send to the bin comes back with the last one.
+    void theLastMarkTakesBackWhatWentToTheBin() {
+        QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+        quiet();
+        const auto first = pathOf(kFrieren, 1);
+        auto& page = *app_->pages[kFrieren];
+        QSignalSpy undoable(&page, &app::AnimeView::undoable);
+        QSignalSpy binned(&app_->keep, &downloads::KeepAhead::binned);
+        disk_->hang();
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        page.markWatched(1);
+        page.markWatched(2);
+        QTRY_VERIFY(disk_->waiting() > 0);
+        QCOMPARE(undoable.size(), 2);
+        QCOMPARE(disk_->answer(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(undoable.size(), 3, kDownloadTestTimeout);
+        QVERIFY(undoable.last().first().toString().contains(u"1 movido a la Papelera"));
+        QVERIFY(!QFile::exists(first));
+        QCOMPARE(binned.size(), 0);
+        page.undo();
+        QTRY_VERIFY(QFile::exists(first));
+        QTRY_COMPARE(pathOf(kFrieren, 1), first);
+    }
+
+    // Something else has the place of the notice of the mark by then: the trip to the bin is told
+    // apart, for its own to take it back.
+    void aTripToTheBinThatNoNoticeTellsIsToldApart() {
+        QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+        quiet();
+        const auto first = pathOf(kFrieren, 1);
+        auto& page = *app_->pages[kFrieren];
+        QSignalSpy binned(&app_->keep, &downloads::KeepAhead::binned);
+        disk_->hang();
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        page.markWatchedThrough(2);
+        page.setFavorite(true);
+        QTRY_VERIFY(disk_->waiting() > 0);
+        QCOMPARE(disk_->answer(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(binned.size(), 1, kDownloadTestTimeout);
+        QVERIFY(!QFile::exists(first));
+        QCOMPARE(app_->keep.takeUntold().size(), 1);
+    }
+
+    // Each disk the rule asks is awake by then: that of a video, that of one it sent to the bin,
+    // and that of the downloads for a work that has none.
+    void theRuleAsksNoDiskThatSleeps_data() {
+        QTest::addColumn<QString>("where");
+        for (const auto* where : {"a video", "the bin", "the downloads"}) {
+            QTest::newRow(where) << QString::fromLatin1(where);
+        }
+    }
+    void theRuleAsksNoDiskThatSleeps() {
+        QFETCH(const QString, where);
+        quiet();
+        f_.manager->setQueueRunning(false);
+        const auto videos = QFileInfo(pathOf(kFrieren, 1)).absolutePath();
+        if (where == u"the bin") {
+            QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+            app_->pages[kFrieren]->markWatchedThrough(2);
+            idle();
+            QVERIFY(app_->library.trashFiles(kFrieren, {2})); // the last one watched stays
+            idle();
+            QVERIFY(!isThere(kFrieren, 1) && !isThere(kFrieren, 2));
+        } else if (where == u"the downloads") {
+            QVERIFY(app_->library.trashFiles(kBebop, {1, 2}));
+            idle();
+        }
+        disk_->hang(where == u"the downloads" ? f_.downloadsDir : videos);
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        if (where == u"the downloads") {
+            QVERIFY(app_->keep.setRule(kBebop, {.episodes = 1}));
+        } else if (where == u"the bin") {
+            QVERIFY(app_->library.markUnwatched(kFrieren, 1));
+        } else {
+            QVERIFY(app_->library.markWatched(kFrieren, 1));
+        }
+        for (int turn = 0; turn < 8; ++turn) {
+            QCoreApplication::processEvents();
+        }
+        QTRY_VERIFY(disk_->waiting() > 0);
+        QCOMPARE(disk_->answer(), 0);
+        idle();
+    }
+
+    // What the rule has to look at by itself waits too: turned on, or after a change.
+    void theRuleWaitsForItsDiskOffTheWindow() {
+        quiet();
+        disk_->hang();
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        QVERIFY(app_->library.markWatched(kFrieren, 1));
+        QVERIFY(app_->keep.setRule(kBebop, {.episodes = 3}));
+        QTRY_VERIFY(disk_->waiting() > 0);
+        for (int turn = 0; turn < 4; ++turn) {
+            QCoreApplication::processEvents();
+        }
+        QVERIFY(!f_.taskFor(kFrieren, 3) && !f_.taskFor(kBebop, 3));
+        QCOMPARE(disk_->answer(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kFrieren, 3) && isThere(kBebop, 3), kDownloadTestTimeout);
+    }
+
+    // The end of a download waits for its disk like the rest, and is still the person's to stop.
+    void aDownloadEndsOnceItsDiskAnswers_data() {
+        QTest::addColumn<QString>("meanwhile");
+        QTest::addColumn<bool>("jdownloader");
+        for (const auto* meanwhile : {"nothing", "pause", "cancel"}) {
+            QTest::addRow("%s", meanwhile) << QString::fromLatin1(meanwhile) << false;
+        }
+        QTest::newRow("JDownloader") << u"nothing"_s << true;
+        QTest::newRow("JDownloader, cancel") << u"cancel"_s << true;
+    }
+    void aDownloadEndsOnceItsDiskAnswers() {
+        QFETCH(const QString, meanwhile);
+        QFETCH(const bool, jdownloader);
+        quiet();
+        auto& jd = f_.jds.emplace_back();
+        if (jdownloader) {
+            f_.downloadEngine = downloads::DownloadEngine::JDownloaderLocal;
+            jd.install(*f_.server);
+        }
+        f_.engine->setAutoHold(16, 64);
+        app_->pages[kBebop]->download(3);
+        QTRY_VERIFY_WITH_TIMEOUT(jdownloader ? jd.moved : f_.engine->activeGids().size() == 1,
+                                 kDownloadTestTimeout);
+        const auto id = f_.taskFor(kBebop, 3)->id;
+        if (jdownloader) {
+            FakeTransferEngine::writeBytes(f_.taskOf(id)->engineDestination + u"/a.mp4"_s,
+                                           "12345678");
+        }
+        idle();
+        disk_->hang();
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        if (jdownloader) {
+            jd.finished = true;
+        } else {
+            f_.engine->complete(f_.engine->activeGids().first(), megaEncrypted());
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(disk_->waiting() > 0, kDownloadTestTimeout);
+        QVERIFY(pathOf(kBebop, 3).isEmpty());
+        if (meanwhile == u"pause") {
+            f_.manager->pause(id);
+            QCOMPARE(f_.taskOf(id)->state, TaskState::Paused);
+        } else if (meanwhile == u"cancel") {
+            app_->pages[kBebop]->cancelDownload(3, true);
+        }
+        QCOMPARE(disk_->answer(), 0);
+        if (meanwhile == u"nothing") {
+            QTRY_VERIFY_WITH_TIMEOUT(isThere(kBebop, 3), kDownloadTestTimeout);
+            return;
+        }
+        idle();
+        QVERIFY(pathOf(kBebop, 3).isEmpty());
+        if (meanwhile == u"cancel") {
+            QTRY_VERIFY_WITH_TIMEOUT(!f_.taskFor(kBebop, 3) || !f_.taskFor(kBebop, 3)->active(),
+                                     kDownloadTestTimeout);
+            QVERIFY(pathOf(kBebop, 3).isEmpty());
+            return;
+        }
+        QCOMPARE(f_.taskOf(id)->state, TaskState::Paused);
+        f_.engine->setAutoComplete(megaEncrypted());
+        f_.manager->resume(id);
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kBebop, 3), kDownloadTestTimeout);
+    }
+
+    // Several that end while it sleeps leave their places to the next ones.
+    void theQueueGoesOnOnceItsDiskAnswers() {
+        quiet();
+        f_.engine->setAutoHold(16, 64);
+        QVERIFY(f_.enqueueMany(kDandadan, {2, 3, 4}));
+        QVERIFY(f_.enqueueMany(kBebop, {3, 4}));
+        QTRY_COMPARE_WITH_TIMEOUT(f_.engine->activeGids().size(), 2, kDownloadTestTimeout);
+        idle();
+        disk_->hang();
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        for (const auto& gid : f_.engine->activeGids()) {
+            f_.engine->complete(gid, megaEncrypted());
+        }
+        f_.engine->setAutoComplete(megaEncrypted());
+        QTRY_VERIFY_WITH_TIMEOUT(disk_->waiting() > 0, kDownloadTestTimeout);
+        QCOMPARE(disk_->answer(), 0);
+        for (const auto& [slug, number] :
+             {Episode{kDandadan, 2}, Episode{kDandadan, 3}, Episode{kDandadan, 4},
+              Episode{kBebop, 3}, Episode{kBebop, 4}}) {
+            QTRY_VERIFY_WITH_TIMEOUT(isThere(slug, number), kDownloadTestTimeout);
+        }
+    }
+
+    // One disk that does not answer keeps nothing of another one: neither the one that goes first
+    // in the queue nor what was left of it.
+    void aDiskThatDoesNotAnswerKeepsNoOther_data() {
+        QTest::addColumn<QString>("when");
+        for (const auto* when : {"in the queue", "at the start"}) {
+            QTest::newRow(when) << QString::fromLatin1(when);
+        }
+    }
+    void aDiskThatDoesNotAnswerKeepsNoOther() {
+        QFETCH(const QString, when);
+        quiet();
+        f_.maxConcurrent = 1;
+        f_.manager->setQueueRunning(false);
+        const auto here = f_.downloadsDir;
+        QVERIFY(f_.enqueueMany(kBebop, {3}));
+        f_.downloadsDir = f_.root->filePath(u"Another"_s);
+        QVERIFY(QDir().mkpath(f_.downloadsDir));
+        QVERIFY(f_.enqueueMany(kDandadan, {2, 3}));
+        const auto other = f_.taskFor(kDandadan, 2)->id;
+        QVERIFY(f_.taskOf(other)->targetPath.startsWith(f_.downloadsDir));
+        idle();
+        if (when == u"at the start") {
+            stop();
+        }
+        disk_->hang(here);
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        if (when == u"at the start") {
+            start();
+        }
+        f_.manager->setQueueRunning(true);
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kDandadan, 2) && isThere(kDandadan, 3),
+                                 kDownloadTestTimeout);
+        QVERIFY(!isThere(kBebop, 3));
+        QCOMPARE(disk_->answer(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kBebop, 3), kDownloadTestTimeout);
+    }
+
+    // Of two disks that were away, the one the person takes goes on, whatever the other one does.
+    void whatWaitsForEachDiskGoesOnByItself() {
+        quiet();
+        FakeDisk second(f_.root->filePath(u"second"_s));
+        second.set(u"second"_s);
+        stop();
+        f_.volumeOf = [one = disk_->volumeOf(), two = second.volumeOf(),
+                       place = second.place()](const QString& path) {
+            return util::isInside(path, place) ? two(path) : one(path);
+        };
+        f_.downloadsDir = second.downloads();
+        start();
+        QVERIFY(f_.enqueueMany(kDandadan, {2}));
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kDandadan, 2), kDownloadTestTimeout);
+        quiet();
+        second.unplug(u"another disk"_s);
+        disk_->unplug(u"an empty mount point"_s);
+        QVERIFY(f_.enqueueMany(kDandadan, {3}));
+        f_.downloadsDir = disk_->downloads();
+        QVERIFY(f_.enqueueMany(kBebop, {3}));
+        const auto waits = [this](const QString& slug) {
+            const auto task = f_.taskFor(slug, 3);
+            return task->state == TaskState::Waiting &&
+                   task->issue == downloads::TaskIssue::DiskAway;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(waits(kDandadan) && waits(kBebop), kDownloadTestTimeout);
+        idle();
+        disk_->hang(disk_->place());
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        QVERIFY(f_.manager->useDisk(second.downloads()));
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kDandadan, 3), kDownloadTestTimeout);
+        QVERIFY(waits(kBebop));
+        QCOMPARE(disk_->answer(), 0);
+        disk_->plug();
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kBebop, 3), kDownloadTestTimeout);
     }
 
     // Almacenamiento, the first one to look, tells the rest: nothing counts as on disk.
@@ -2216,6 +2494,17 @@ private:
             names.append(u"name=keep_ahead.skip/%1/%2"_s.arg(kFrieren).arg(number));
         }
         return names;
+    }
+    // Nothing in the queue nor waiting for a disk.
+    void quiet() {
+        QTRY_VERIFY_WITH_TIMEOUT(inLine().isEmpty(), kDownloadTestTimeout);
+        idle();
+    }
+    static void idle() {
+        for (int turn = 0; turn < 3; ++turn) {
+            QTRY_COMPARE(util::pool().activeThreadCount(), 0);
+            QCoreApplication::processEvents();
+        }
     }
     void restartApp() {
         stop();

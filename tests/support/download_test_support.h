@@ -306,11 +306,14 @@ public:
     [[nodiscard]] downloads::KnownDisks::VolumeOf volumeOf() const {
         return [now = now_, place = place()](const QString& path) -> platform::Volume {
             const QMutexLocker lock(&now->mutex);
-            if (now->hangs && QThread::currentThread() == qApp->thread()) {
+            const auto hangs = [&] {
+                return now->hangs && (now->only.isEmpty() || util::isInside(path, now->only));
+            };
+            if (hangs() && QThread::currentThread() == qApp->thread()) {
                 ++now->window;
             } else {
                 ++now->waiting;
-                while (now->hangs) {
+                while (hangs()) {
                     now->answers.wait(&now->mutex);
                 }
                 --now->waiting;
@@ -366,9 +369,11 @@ public:
     }
     // It does not answer, as a network folder may do, until answer(): how many times it was asked
     // meanwhile on the thread of the window, which would have stopped.
-    void hang() {
+    // With `only`, what is out of that folder answers, as another disk would.
+    void hang(const QString& only = {}) {
         const QMutexLocker lock(&now_->mutex);
         now_->hangs = true;
+        now_->only = only;
         now_->window = 0;
     }
     // How many threads wait for it.
@@ -395,6 +400,7 @@ private:
         QMutex mutex;
         QString volume;
         bool hangs = false;
+        QString only;
         int window = 0;
         int waiting = 0;
         QWaitCondition answers;
