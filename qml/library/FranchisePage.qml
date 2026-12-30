@@ -41,8 +41,10 @@ Item {
     property var shownId: 0
     property var places: ({}) // how far down each one was, by id
     property real place: -1 // where it is going, until it is there
-    function open() {
+    property bool anew: false // not as it was left
+    function open(other = false) {
         const back = ApplicationWindow.window?.travelling === true // qmllint disable missing-property
+        anew = anew || other || !back
         place = back ? places[franchise.id] ?? 0 : 0
         Qt.callLater(settle) // once its works are there
     }
@@ -51,14 +53,15 @@ Item {
         works.forceLayout()
         const end = Math.max(0, works.contentHeight + works.bottomMargin - works.height)
         works.contentY = works.originY + Math.min(place, end)
-        if (place === 0)
+        if (anew && place === 0)
             works.currentIndex = 0
+        anew = false
         place = -1
     }
     onFranchiseChanged: {
         if (franchise.id !== shownId) {
             shownId = franchise.id
-            open()
+            open(true)
         }
     }
     onVisibleChanged: if (visible) open()

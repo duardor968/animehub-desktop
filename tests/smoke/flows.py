@@ -2840,6 +2840,8 @@ def franchise(app):
     expect(app.sees(like="El último muelle", name="pageTitle"), "the page of the work")
     app.key("Alt+Left")
     expect(app.sees(title, name="pageTitle"), "the franchise again")
+    at = app.js("[currentIndex, currentItem.activeFocus]", **works)
+    expect(at[0] > 0 and at[1], f"the keyboard on the one that was opened, not {at}")
     app.click(like="El último muelle", in_=works, right=True)
     app.choose("Quitar de la franquicia")
     expect(app.js("count", **works) == 3, "three left in it")
