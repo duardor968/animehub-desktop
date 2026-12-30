@@ -73,7 +73,7 @@ FocusScope {
             // Under it: over the first row are the list's own actions.
             ToolTip {
                 readonly property real beneath: rowButton.height + 6
-                readonly property bool fits: visible && rowButton.mapToItem(null, 0, beneath + implicitHeight).y + 8 <= rowButton.Window.height
+                readonly property bool fits: visible && rowButton.mapToItem(null, 0, beneath + implicitHeight).y + 8 <= (row.ApplicationWindow.window?.height ?? 0)
 
                 y: fits ? beneath : -implicitHeight - 6
                 visible: row.lit && !row.floating && !stepButton.hovered && !more.hovered
