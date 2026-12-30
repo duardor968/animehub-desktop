@@ -3083,7 +3083,7 @@ void DownloadsView::retry(qint64 id) {
 }
 
 void DownloadsView::cancel(qint64 id) {
-    remove({id});
+    cancelEpisodes({id});
 }
 
 void DownloadsView::forget(qint64 id) {

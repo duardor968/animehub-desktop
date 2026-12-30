@@ -969,6 +969,27 @@ private slots:
         QCOMPARE(listed(), QStringLiteral("a1 a2 c1 gone1"));
     }
 
+    // Asked about one episode, it ends or is left for later before the answer: it stays.
+    void anEpisodeThatWentIsNotCancelled() {
+        World world;
+        world.init();
+        world.add(nameOf(0), 1, TaskState::Completed);
+        world.add(nameOf(0), 2, TaskState::Paused);
+        world.add(nameOf(0), 3, TaskState::Paused,
+                  [](downloads::Task& task) { task.held = true; });
+        world.open();
+        QList<double> left;
+        for (const auto& task : world.f.manager->tasks()) {
+            world.view->cancel(task.id);
+        }
+        for (const auto& task : world.f.manager->tasks()) {
+            left.append(task.number);
+        }
+        std::ranges::sort(left);
+        QCOMPARE(left, (QList<double>{1, 3}));
+        QCOMPARE(world.told, QStringList{QStringLiteral("Descarga quitada")});
+    }
+
     // Forty series of twenty-five episodes: chosen all at once within a frame.
     void choosingAllTakesNoTime() {
         World world;
