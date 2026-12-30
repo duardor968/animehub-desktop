@@ -310,8 +310,9 @@ Item {
             glyph: Theme.icon.download
             title: "No hay episodios en disco"
             // They were, and their disk may be the reason.
-            readonly property bool lost: page.app.backup.missingEpisodes > 0 && !page.storage.diskGone
-            detail: lost ? page.app.backup.missingText + ". Comprueba que su disco está conectado."
+            readonly property bool away: page.storage.awayText !== ""
+            readonly property bool lost: (away || page.app.backup.missingEpisodes > 0) && !page.storage.diskGone
+            detail: lost ? (away ? "" : page.app.backup.missingText + ". ") + "Comprueba que su disco está conectado."
                     : page.storage.diskGone ? "" : "Los que descargues aparecerán aquí, por anime y con lo que ocupan."
             action: lost ? "Reintentar" : ""
             primary: false

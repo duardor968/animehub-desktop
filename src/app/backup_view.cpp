@@ -923,7 +923,7 @@ void BackupView::cancel() {
 
 void BackupView::refreshFiles() {
     ++refreshing_;
-    service_.watchFiles([this](const backup::Backed<backup::FilesNow>& now) {
+    service_.watchFiles(library_.asker(), [this](const backup::Backed<backup::FilesNow>& now) {
         --refreshing_;
         if (now)
             changed(now->returned);

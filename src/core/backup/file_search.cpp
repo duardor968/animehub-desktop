@@ -449,7 +449,7 @@ Backed<LibraryBefore> libraryNow(const QString& data) {
 }
 
 Backed<int> rememberMissing(const QString& data, const QList<KnownFile>& linked,
-                            std::stop_token stop) {
+                            std::stop_token stop, const library::Whereabouts::Ask& ask) {
     const auto before = readMissing(data);
     if (!before)
         return std::unexpected(before.error());
@@ -493,6 +493,9 @@ Backed<int> rememberMissing(const QString& data, const QList<KnownFile>& linked,
     });
     if (auto written = writeMissing(data, missing); !written)
         return std::unexpected(written.error());
+    // It is not missing from its folder: the folder is not there.
+    if (ask)
+        missing.removeIf([&ask](const KnownFile& file) { return isAway(ask(file.path)); });
     return episodesIn(missing);
 }
 

@@ -413,15 +413,16 @@ void BackupService::askLastLink(Done<LastLink> done) {
         std::move(done));
 }
 
-void BackupService::watchFiles(Done<FilesNow> done) {
+void BackupService::watchFiles(library::Whereabouts::Ask ask, Done<FilesNow> done) {
     run<FilesNow>(
         closing_.get_token(),
-        [data = data_, linked = linkedFiles(data_)](std::stop_token stop) -> Backed<FilesNow> {
+        [data = data_, linked = linkedFiles(data_),
+         ask = std::move(ask)](std::stop_token stop) -> Backed<FilesNow> {
             if (!linked)
                 return std::unexpected(linked.error());
             FilesNow now;
             const auto returned = relinkReturned(data, stop);
-            const auto missing = rememberMissing(data, *linked, stop);
+            const auto missing = rememberMissing(data, *linked, stop, ask);
             const auto last = lastLink(data);
             if (!missing)
                 return std::unexpected(missing.error());

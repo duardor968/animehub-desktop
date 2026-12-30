@@ -81,7 +81,8 @@ public:
     void forgetLastLink();
     void askLastLink(Done<LastLink> done);
     // Reads the library's files at once, so that what it forgets right after is remembered.
-    void watchFiles(Done<FilesNow> done);
+    // `ask` tells which ones have their disk out.
+    void watchFiles(library::Whereabouts::Ask ask, Done<FilesNow> done);
     void dismissMissing();
     // Ends what the person started; its answer is BackupIssue::Cancelled.
     void cancel();

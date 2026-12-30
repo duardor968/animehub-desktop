@@ -25,9 +25,10 @@ struct KnownFile {
 // At every start the library forgets the files it no longer finds, and with them the names and
 // sizes that tell them somewhere else. This keeps those in `<data>/missing-files.json`: `linked`
 // is what the library had before forgetting. Files the person deletes from AnimeHub never get
-// here. Returns how many episodes miss their file, those the person dismissed apart.
+// here. Returns how many episodes miss their file, those the person dismissed apart, and those
+// whose disk is not there, as `ask` tells.
 Backed<int> rememberMissing(const QString& data, const QList<KnownFile>& linked,
-                            std::stop_token stop = {});
+                            std::stop_token stop = {}, const library::Whereabouts::Ask& ask = {});
 // Links again the ones that are back where they were, as when their disk was not connected.
 // Returns the works it touched.
 Backed<QStringList> relinkReturned(const QString& data, std::stop_token stop = {});
