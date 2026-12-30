@@ -143,6 +143,7 @@ Item {
     // the bar.
     property Item seat: null
     property SeriesSection seatPart: null
+    property string seatSlug
     property int seatIndex: 0
     property bool barHeld: false
     onSelectingChanged: {
@@ -173,6 +174,25 @@ Item {
             }
         }
     }
+    // Nobody has the keyboard: only what holds the page, or something out of sight.
+    readonly property bool idle: nobody(focused)
+    function nobody(item) { return item !== null && (!item.visible || holds(sections, item)) }
+    // Its row may go while a question or a menu has the keyboard, and with it who it is given back to.
+    // A question takes it once more as it ends its way out, also from the place given here
+    // meanwhile (`reseated`): that one gets it again.
+    property bool reseated: false
+    readonly property bool seatLost: visible && idle
+                                     && (reseated || seatPart !== null && (seat === null || !seat.visible))
+    onSeatLostChanged: if (seatLost) Qt.callLater(reseat)
+    function reseat() {
+        if (!seatLost)
+            return
+        reseated = true
+        if (seat !== null && seat.visible)
+            seat.forceActiveFocus(InputModality.reason)
+        else if (seatPart !== null)
+            refocus(seatPart, seatSlug, seatIndex)
+    }
     // The keyboard follows a series to its new section, or stays where it was.
     function refocus(section, slug, index) {
         const reason = InputModality.reason
@@ -202,8 +222,7 @@ Item {
     property Item leadSeat: null
     property bool leadHeld: false
     readonly property bool leadLost: visible && leadHeld && (!led || leadSeat === null || !leadSeat.visible)
-                                     && (focused === null || !focused.visible || holds(lead, focused)
-                                         || holds(focused, lead) || holds(focused, leadFold))
+                                     && (idle || holds(focused, lead) || holds(focused, leadFold))
     function holds(item, outer) {
         for (let up = item; up !== null; up = up.parent) {
             if (up === outer)
@@ -219,6 +238,7 @@ Item {
             seat = focused
             seatPart = parts.find(section => holds(focused, section)) ?? null
             seatIndex = seatPart?.indexHolding(focused) ?? 0
+            seatSlug = seatPart?.rowAt(seatIndex)?.slug ?? ""
         }
         if (holds(focused, lead) || holds(focused, leadFold)) {
             leadSeat = focused
@@ -228,12 +248,15 @@ Item {
         } else if (leadSeat !== null && leadSeat.visible && holds(lead, focused)) {
             leadHeld = false // let go with a click
         }
+        if (!holds(focused, page) && !nobody(focused))
+            reseated = false
     }
     onLeadLostChanged: if (leadLost) Qt.callLater(rescue)
     function rescue() {
         if (!leadLost)
             return
         leadHeld = false
+        reseated = true
         const reason = InputModality.reason
         if (led) {
             lead.focusEpisodes(reason)

@@ -1445,6 +1445,7 @@ def downloads_select_empty(app):
 
     def lands(title, section):
         app.until(f"the keyboard on {title}", lambda: on().startswith(f"{title},"))
+        app.settle()
         expect(in_view(title, section), f"{title} in view")
 
     app.page("Descargas")
@@ -1471,6 +1472,19 @@ def downloads_select_empty(app):
     app.key("Ctrl+z")
     app.until("back too", lambda: series_in(app, "Completadas") == done)
     app.until("in view", lambda: in_view(done[0], "Completadas") and in_view(done[1], "Completadas"))
+
+    # They go while the question has the keyboard, which it gives back then to a row that is no more.
+    app.click(**row(done[0], "Completadas"), held="Ctrl")
+    app.key("Ctrl+A")
+    app.key("Delete")
+    expect(app.sees("Quitar de la lista", role="Button"), "the question")
+    app.js(f"app.downloads.forgetEpisodes({[slugify(title) for title in done]}.map("
+           "slug => Array.from(app.downloads.finishedOf(slug))).reduce((all, ids) => all.concat(ids)))")  # fmt: skip
+    app.until("the finished ones go behind it", lambda: not series_in(app, "Completadas"))
+    app.key("Esc")
+    lands(later[-1], "Más tarde")
+    app.key("Ctrl+z")
+    app.until("back once more", lambda: series_in(app, "Completadas") == done)
 
     # The only one left, by its menu; and from the bar.
     app.click(**row(done[0], "Completadas"), held="Ctrl")
