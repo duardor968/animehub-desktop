@@ -1561,6 +1561,14 @@ private slots:
             answers = true;
             unanswered(true);
             QTRY_COMPARE_WITH_TIMEOUT(view.barText(), said, 20'000);
+
+            // With another in line, both are in the words.
+            f.maxConcurrent = 1;
+            QVERIFY(f.manager->enqueue(slug, 2, animehub::testing::titleOf(slug),
+                                       downloads::TaskOrigin::Manual));
+            QTRY_COMPARE(view.current()->rows().first().summary,
+                         QStringLiteral("Ep. 1 · 1 en cola"));
+            QCOMPARE(view.current()->rows().first().problemText, said);
         }
         f.cleanup();
     }
@@ -3519,6 +3527,8 @@ private slots:
             {TaskState::Verifying, TaskState::Downloading, TaskState::Resolving, kQueued},
             "Descargando ep. 2 · comprobando ep. 1 · buscando ep. 3 · 1 en cola",
             "500 MB de 2,0 GB");
+        of("all paused by hand, the queue too", {int(kPaused), int(kPaused), int(kPaused)},
+           "En pausa · Ep. 1 a 3", "1,5 GB", false);
         // The reason goes before: "No queda espacio en el disco · Ep. 1 · 2 en cola".
         row("failed", {kFailed, kQueued, kQueued}, "Ep. 1 · 2 en cola", "1,5 GB");
     }
@@ -3549,6 +3559,143 @@ private slots:
         const auto series = view.current()->rows().first();
         QCOMPARE(series.summary, summary);
         QCOMPARE(series.amountText, amount);
+    }
+
+    // Whatever its episodes do, all of them are in the words, each once: those with a problem are
+    // counted with it while others run, and named beside it when none does.
+    void everyEpisodeIsInTheWords_data() {
+        QTest::addColumn<bool>("queueRunning");
+        QTest::newRow("queue on its way") << true;
+        QTest::newRow("queue on hold") << false;
+    }
+    void everyEpisodeIsInTheWords() {
+        using downloads::TaskIssue;
+        using downloads::TaskState;
+        QFETCH(bool, queueRunning);
+        struct Kind {
+            TaskState state;
+            TaskIssue issue = TaskIssue::None;
+            bool withAll = false;
+            int most = 1;
+        };
+        const QList<Kind> kinds{
+            {.state = TaskState::Downloading, .most = 2},
+            {.state = TaskState::Resolving},
+            {.state = TaskState::Queued, .most = 2},
+            {.state = TaskState::Paused},
+            {.state = TaskState::Paused, .withAll = true},
+            {.state = TaskState::Failed, .issue = TaskIssue::NoSpace, .most = 2},
+            {.state = TaskState::Waiting, .issue = TaskIssue::Quota},
+            {.state = TaskState::Waiting}};
+        Fixture f;
+        QVERIFY(f.open());
+        // Every mix of them, each a series.
+        int mixes = 1;
+        for (const auto& kind : kinds) {
+            mixes *= kind.most + 1;
+        }
+        for (int mix = 1; mix < mixes; ++mix) {
+            const auto slug = QStringLiteral("s%1").arg(mix);
+            double number = 0;
+            int rest = mix;
+            for (const auto& kind : kinds) {
+                for (int left = rest % (kind.most + 1); left > 0; --left) {
+                    auto task = f.addFor(slug, slug, ++number, kind.state);
+                    QVERIFY(task);
+                    task->issue = kind.issue;
+                    task->pausedWithAll = kind.withAll;
+                    task->retryAt = kind.issue == TaskIssue::Quota
+                                        ? QDateTime(QDate::currentDate().addDays(1), QTime(15, 0))
+                                        : QDateTime();
+                    QVERIFY(f.queue->save(*task));
+                }
+                rest /= kind.most + 1;
+            }
+        }
+        f.manager->setQueueRunning(queueRunning);
+        f.manager->start(!queueRunning); // nothing goes out
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+
+        static const QRegularExpression kRun(QStringLiteral("[Ee]p\\. (\\d+) a (\\d+)"));
+        static const QRegularExpression kNamed(
+            QStringLiteral("[Ee]p\\. (\\d+(?:(?:, | y )\\d+)*)"));
+        static const QRegularExpression kCount(QStringLiteral("(?:^| )(\\d+) \\p{L}"));
+        const auto told = [](const QString& words) {
+            qsizetype episodes = 0;
+            for (const auto& part : words.split(QStringLiteral(" · "), Qt::SkipEmptyParts)) {
+                if (const auto run = kRun.match(part); run.hasMatch()) {
+                    episodes += run.captured(2).toInt() - run.captured(1).toInt() + 1;
+                } else if (const auto named = kNamed.match(part); named.hasMatch()) {
+                    episodes += 1 + named.captured(1).count(u',') + named.captured(1).count(u'y');
+                } else if (const auto counted = kCount.match(part); counted.hasMatch()) {
+                    episodes += counted.captured(1).toInt();
+                }
+            }
+            return episodes;
+        };
+        auto rows = view.current()->rows() + view.queue()->rows() + view.active()->rows();
+        QCOMPARE(rows.size(), mixes - 1);
+        QHash<QString, QList<downloads::Task>> tasks;
+        for (const auto& task : f.manager->tasks()) {
+            tasks[task.slug].append(task);
+        }
+        QStringList wrong;
+        for (const auto& row : std::as_const(rows)) {
+            const auto with = [its = tasks.value(row.slug)](const auto& what) {
+                return std::ranges::count_if(its, what);
+            };
+            const auto troubled =
+                with([](const downloads::Task& task) { return task.issue != TaskIssue::None; });
+            const auto stopped = with([queueRunning](const downloads::Task& task) {
+                return !queueRunning && (task.state == TaskState::Queued || task.pausedWithAll);
+            });
+            const auto stuck = with([](const downloads::Task& task) {
+                return task.state == TaskState::Failed || task.state == TaskState::Waiting;
+            });
+            const bool right =
+                told(row.summary) + (row.running ? told(row.problemText) : 0) ==
+                    row.episodes.size() &&
+                (row.running || told(row.problemText) == 0 || told(row.problemText) == troubled) &&
+                row.summary.contains(QStringLiteral("Cola en pausa")) ==
+                    (stopped > 0 && stuck == 0 && !row.running);
+            if (!right) {
+                wrong.append(QStringLiteral("%1 of them: %2 | %3")
+                                 .arg(row.episodes.size())
+                                 .arg(row.summary, row.problemText));
+            }
+        }
+        QVERIFY2(wrong.isEmpty(),
+                 qPrintable(QString::number(wrong.size()) + u'\n' +
+                            wrong.first(std::min<qsizetype>(8, wrong.size())).join(u'\n')));
+    }
+
+    // The queue paused and resumed: the series that was going stays on top, whatever goes before
+    // it.
+    void theSeriesThatWasGoingStaysOnTop() {
+        using downloads::TaskState;
+        Fixture f;
+        QVERIFY(f.open());
+        const auto other = QStringLiteral("b");
+        auto waits = f.add(1, TaskState::Waiting);
+        QVERIFY(waits);
+        waits->issue = downloads::TaskIssue::Quota;
+        waits->issueDetail = downloads::kMegaStatedTime;
+        waits->retryAt = QDateTime::currentDateTime().addSecs(3600);
+        QVERIFY(f.queue->save(*waits));
+        auto stopped = f.addFor(other, QStringLiteral("B"), 1, TaskState::Paused);
+        QVERIFY(stopped);
+        stopped->pausedWithAll = true;
+        QVERIFY(f.queue->save(*stopped));
+        f.manager->setQueueRunning(false);
+        f.manager->start(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(view.headerSlug(), other);
+        QCOMPARE(view.headerMode(), app::DownloadsView::Mode::Paused);
+        QVERIFY(view.current()->rows().first().canResume);
+        // What the person paused does not come before what goes on by itself.
+        f.manager->resume(stopped->id);
+        f.manager->pause(stopped->id);
+        QTRY_COMPARE(view.headerSlug(), f.anime.slug);
     }
 
     void withoutAConnectionItSaysSoAndTriesAgain() {
@@ -3631,8 +3778,14 @@ private slots:
         // The most shared first, and a line that does not grow without end.
         QVERIFY(stuck(TaskState::Failed, TaskIssue::NoSpace));
         QVERIFY(stuck(TaskState::Failed, TaskIssue::NoSpace));
-        QCOMPARE(text(), QStringLiteral("2 sin espacio en el disco · 1 retirado del servidor · "
+        QCOMPARE(text(), QStringLiteral("2 sin espacio · 1 retirado del servidor · "
                                         "1 en espera de transfer.it hasta las 15:40 · 1 más"));
+        // In full for the pointer.
+        f.reloadManager();
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(view.current()->index(0).data(app::DownloadSeriesModel::ProblemWholeRole),
+                 QStringLiteral("2 sin espacio en el disco · 1 retirado del servidor · "
+                                "1 en espera de transfer.it hasta las 15:40 · 1 más"));
     }
 
     void aWaitOfTheNetworkAmongOthersSaysWhenItTriesAgain() {
@@ -3652,6 +3805,11 @@ private slots:
         QCOMPARE(view.current()->rows().first().problemText,
                  QStringLiteral("1 dañado · 2 en espera, se reintentan a las 16:00"));
         QVERIFY(view.offline());
+        // Nor does each episode say again why, which the band over them does.
+        const auto& waits = view.current()->rows().first().episodes.first();
+        QCOMPARE(waits.detail, QStringLiteral("En espera · se reintenta a las 16:00"));
+        QVERIFY(waits.waitsOffline && waits.canRetryNow);
+        QVERIFY(!view.current()->rows().first().episodes.last().waitsOffline);
 
         // With something on its way there is no band: the series says why, and has its way out.
         QVERIFY(f.addFor(QStringLiteral("b"), QStringLiteral("B"), 1,
@@ -3665,6 +3823,9 @@ private slots:
                  QStringLiteral("1 dañado · 2 sin conexión con AnimeHub, se reintentan a las "
                                 "16:00"));
         QCOMPARE(row->problems.last().action, QStringLiteral("wait"));
+        QVERIFY(!row->episodes.first().waitsOffline);
+        QCOMPARE(row->episodes.first().detail,
+                 QStringLiteral("No hay conexión con AnimeHub. Se reintenta a las 16:00."));
     }
 
     // Without a connection, what has a way out of its own keeps its button.

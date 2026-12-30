@@ -141,8 +141,7 @@ private slots:
         QCOMPARE(display::spaceProblem(0), QString());
         QCOMPARE(display::spaceProblem(1'200'000'000),
                  QStringLiteral("No cabe todo en el disco. Faltan aprox. 1,2 GB"));
-        QCOMPARE(display::issueCount(TaskIssue::NoSpace, 2),
-                 QStringLiteral("2 sin espacio en el disco"));
+        QCOMPARE(display::issueCount(TaskIssue::NoSpace, 2), QStringLiteral("2 sin espacio"));
         QCOMPARE(display::issueCount(TaskIssue::SourceRemoved, 1),
                  QStringLiteral("1 retirado del servidor"));
         QCOMPARE(display::issueCount(TaskIssue::SourceRemoved, 3),

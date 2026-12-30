@@ -31,6 +31,8 @@ struct DownloadEpisodeRow {
     bool canResume = false;
     bool canRetry = false;
     bool canRetryNow = false; // waits to try again by itself: "Reintentar ahora"
+    // It does for want of connection, which is said over the whole page, with its button.
+    bool waitsOffline = false;
     bool canCancel = false;
     bool forced = false;
     bool canForce = false;
@@ -43,7 +45,8 @@ struct DownloadEpisodeRow {
 
 // Why some episodes of a series do not go, and what can be done about it.
 struct DownloadProblem {
-    QString text; // "No queda espacio en el disco"
+    QString text;  // "No queda espacio en el disco"; counted, in short: "2 sin espacio"
+    QString whole; // the same in full: "2 sin espacio en el disco"
     int count = 0;
     // "retry", "wait" (it goes on by itself; the button does not wait), "jdownloader" (its
     // setup), "servers" (turns on the ones that have it), "disk" (takes the one that has the
@@ -70,9 +73,11 @@ struct DownloadSeriesRow {
     QString percentText; // of a series in line: "12 %"; empty when nothing of it has begun
     int failed = 0;
     // The reasons, failures first, and all of them in one line for the folded row: the only
-    // one in full, several counted ("2 sin espacio en el disco · 1 retirado del servidor").
+    // one in full, several, or while others run, counted ("2 sin espacio · 1 retirado del
+    // servidor").
     QList<DownloadProblem> problems;
     QString problemText;
+    QString problemWhole; // for the pointer: "2 sin espacio en el disco · 1 retirado del servidor"
     bool canPause = false;
     bool canResume = false;
     bool canRetry = false;
@@ -136,6 +141,7 @@ public:
         CanResumeRole,
         CanRetryRole,
         CanRetryNowRole,
+        WaitsOfflineRole,
         CanCancelRole,
         ForcedRole,
         CanForceRole,
@@ -203,6 +209,7 @@ public:
         CanMoveDownRole,
         ProblemsRole,
         ProblemTextRole,
+        ProblemWholeRole,
         // The first problem's, which is what the folded row offers.
         ProblemActionRole,
         ProblemActionTextRole,

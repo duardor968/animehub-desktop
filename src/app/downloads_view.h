@@ -528,7 +528,7 @@ private:
     [[nodiscard]] Worded word(const QList<downloads::Task>& tasks, const QString& title,
                               bool in_line, const Context& context);
     [[nodiscard]] QList<DownloadProblem> problemsOf(const QList<downloads::Task>& tasks,
-                                                    bool offline) const;
+                                                    bool offline, bool counted_all) const;
     [[nodiscard]] QString actionFor(const downloads::Task& task) const;
     void reorderNow();
     void taskChanged(qint64 id);

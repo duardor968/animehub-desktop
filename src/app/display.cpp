@@ -410,8 +410,8 @@ QString issue(const downloads::Task& task) {
     return issue(task.issue);
 }
 
-QString issueCount(downloads::TaskIssue issue, qsizetype count,
-                   std::optional<api::Provider> server) {
+QString issueCount(downloads::TaskIssue issue, qsizetype count, std::optional<api::Provider> server,
+                   bool whole) {
     using downloads::TaskIssue;
     const auto what = [&]() -> QString {
         switch (issue) {
@@ -432,9 +432,11 @@ QString issueCount(downloads::TaskIssue issue, qsizetype count,
             return QStringLiteral("sin conexión con ") +
                    (server ? provider(*server) : QStringLiteral("el servidor"));
         case TaskIssue::NoSpace:
-            return QStringLiteral("sin espacio en el disco");
+            return whole ? QStringLiteral("sin espacio en el disco")
+                         : QStringLiteral("sin espacio");
         case TaskIssue::Storage:
-            return QStringLiteral("sin acceso a la carpeta de descargas");
+            return whole ? QStringLiteral("sin acceso a la carpeta de descargas")
+                         : QStringLiteral("sin acceso a la carpeta");
         case TaskIssue::DiskAway:
             return QStringLiteral("en espera del disco");
         case TaskIssue::Integrity:

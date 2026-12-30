@@ -76,10 +76,10 @@ namespace animehub::app::display {
 // When a queue that waits for its hour starts: "Hoy a las 18:35, una sola vez". Both of the same
 // time zone.
 [[nodiscard]] QString singleStart(const QDateTime& at, const QDateTime& now);
-// Why some episodes do not go, after how many they are: "2 sin espacio en el disco", "1 sin
-// conexión con MEGA" (`server`, for a connection issue).
+// Why some episodes do not go, after how many they are: "2 sin espacio", "1 sin conexión con MEGA"
+// (`server`, for a connection issue); `whole`, "2 sin espacio en el disco".
 [[nodiscard]] QString issueCount(downloads::TaskIssue issue, qsizetype count,
-                                 std::optional<api::Provider> server = {});
+                                 std::optional<api::Provider> server = {}, bool whole = false);
 // When a waiting download tries again: "Se reintenta a las 11:40".
 [[nodiscard]] QString retry(const QDateTime& at);
 // How long something was watched: "Menos de 1 min", "24 min", "1 h 5 min", "312 h".

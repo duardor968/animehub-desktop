@@ -152,6 +152,8 @@ QVariant DownloadEpisodesModel::data(const QModelIndex& index, int role) const {
         return row.canRetry;
     case CanRetryNowRole:
         return row.canRetryNow;
+    case WaitsOfflineRole:
+        return row.waitsOffline;
     case CanCancelRole:
         return row.canCancel;
     case ForcedRole:
@@ -193,6 +195,7 @@ QHash<int, QByteArray> DownloadEpisodesModel::roleNames() const {
                                                {CanResumeRole, "canResume"},
                                                {CanRetryRole, "canRetry"},
                                                {CanRetryNowRole, "canRetryNow"},
+                                               {WaitsOfflineRole, "waitsOffline"},
                                                {CanCancelRole, "canCancel"},
                                                {ForcedRole, "forced"},
                                                {CanForceRole, "canForce"},
@@ -340,6 +343,8 @@ QVariant DownloadSeriesModel::data(const QModelIndex& index, int role) const {
     }
     case ProblemTextRole:
         return row.problemText;
+    case ProblemWholeRole:
+        return row.problemWhole;
     // Of the first one that has a way out of its own.
     case ProblemActionRole:
     case ProblemActionTextRole: {
@@ -390,6 +395,7 @@ QHash<int, QByteArray> DownloadSeriesModel::roleNames() const {
                                                {CanMoveDownRole, "canMoveDown"},
                                                {ProblemsRole, "problems"},
                                                {ProblemTextRole, "problemText"},
+                                               {ProblemWholeRole, "problemWhole"},
                                                {ProblemActionRole, "problemAction"},
                                                {ProblemActionTextRole, "problemActionText"},
                                                {EpisodesRole, "episodes"},

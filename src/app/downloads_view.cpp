@@ -575,31 +575,44 @@ QList<Doing> doingOf(const QList<Task>& tasks) {
 
 // What a series in line does, in one line, without what goes wrong (DownloadSeriesRow::problems):
 // "Descargando ep. 9 · 2 en cola", "Cola en pausa · Ep. 1 y 2". Every episode in line is in it,
-// by its number or counted.
+// by its number or counted; one with a problem, here while nothing of the series runs, and counted
+// among the problems while something does.
 QString lineSummary(const QList<Task>& tasks, bool queue_running, bool schedule_blocked,
                     const QDateTime& next_start, bool disconnected) {
     QList<double> queued; // with the queue paused, those it stopped too: they go on with it
     QList<double> paused;
     QList<double> troubled; // failed, or waiting to try again
+    bool stopped = false;   // some of those in line do not wait for their turn alone
+    qsizetype unexplained = 0;
     for (const auto& task : tasks) {
         if (task.state == TaskState::Queued ||
             (!queue_running && task.state == TaskState::Paused && task.pausedWithAll)) {
             queued.append(task.number);
+            stopped = stopped || !task.forced;
         } else if (task.state == TaskState::Paused) {
             paused.append(task.number);
         } else if (task.state == TaskState::Waiting || task.state == TaskState::Failed) {
             troubled.append(task.number);
+            unexplained +=
+                task.state == TaskState::Waiting && task.issue == downloads::TaskIssue::None ? 1
+                                                                                             : 0;
         }
     }
     QStringList parts;
     bool lead = true; // nothing said yet of what waits its turn or is paused
     if (const auto doing = doingOf(tasks); !doing.isEmpty()) {
-        if (disconnected && doing.first().transfers) {
-            return {}; // why, among its problems
+        const bool cut = disconnected && doing.first().transfers; // it says so among its problems
+        if (cut && std::ranges::all_of(tasks, [](const Task& task) {
+                return movingTransfer(task) || !inLine(task.state);
+            })) {
+            return {};
         }
         for (const auto& each : doing) {
-            const auto text = each.text();
+            const auto text = cut && each.transfers ? episodesText(each.numbers) : each.text();
             parts.append(parts.isEmpty() ? text : text.first(1).toLower() + text.sliced(1));
+        }
+        if (unexplained > 0) {
+            parts.append(QStringLiteral("%1 en espera").arg(display::count(unexplained)));
         }
     } else if (!troubled.isEmpty()) {
         parts.append(episodesText(troubled));
@@ -607,10 +620,9 @@ QString lineSummary(const QList<Task>& tasks, bool queue_running, bool schedule_
         lead = false;
         const auto& held = queued.isEmpty() ? paused : queued;
         QString state = QStringLiteral("En pausa");
-        if (!queue_running) {
-            state = QStringLiteral("Cola en pausa");
-        } else if (!queued.isEmpty()) {
-            state = !schedule_blocked ? QStringLiteral("En cola")
+        if (!queued.isEmpty()) {
+            state = !stopped || (queue_running && !schedule_blocked) ? QStringLiteral("En cola")
+                    : !queue_running ? QStringLiteral("Cola en pausa")
                     : next_start.isValid()
                         ? QStringLiteral("Esperando horario · ") + display::time(next_start)
                         : QStringLiteral("Esperando horario");
@@ -693,13 +705,14 @@ QString actionText(const QString& action, bool unused) {
 }
 
 // All of a series' problems in one line; past three, how many more episodes have one.
-QString problemText(const QList<DownloadProblem>& problems) {
+QString problemText(const QList<DownloadProblem>& problems,
+                    QString DownloadProblem::* text = &DownloadProblem::text) {
     constexpr qsizetype kShown = 3;
     QStringList texts;
     int more = 0;
     for (const auto& problem : problems) {
         if (texts.size() < kShown) {
-            texts.append(problem.text);
+            texts.append(problem.*text);
         } else {
             more += problem.count;
         }
@@ -708,6 +721,13 @@ QString problemText(const QList<DownloadProblem>& problems) {
         texts.append(QStringLiteral("%1 más").arg(display::count(more)));
     }
     return texts.join(QStringLiteral(" · "));
+}
+
+// How an episode that waits for the connection says it under the band that already says why.
+QString waitText(const QDateTime& until) {
+    return until.isValid()
+               ? QStringLiteral("En espera · se reintenta a las ") + display::time(until)
+               : QStringLiteral("En espera");
 }
 
 // Which series of the line have no further to go up or down: a place in it only matters among the
@@ -1098,6 +1118,7 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
             jd_folders.append(folder);
         }
         const bool can_force = forceable(task);
+        const bool waits_offline = context.offline && waitsForConnection(task);
         if (inLine(task.state)) {
             last_in_line = row.episodes.size();
         }
@@ -1133,7 +1154,8 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
              .etaText = etaTextOf(task, manager_),
              .provider = providerTextOf(task),
              .filePath = on_disk ? episode->filePath : QString(),
-             .detail = file_gone.isEmpty()     ? taskDetail(task)
+             .detail = waits_offline           ? waitText(task.retryAt)
+                       : file_gone.isEmpty()   ? taskDetail(task)
                        : file_gone == kDeleted ? file_gone
                                                : display::absence(absence),
              .problem = task.state == TaskState::Failed,
@@ -1142,6 +1164,7 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
              .canResume = task.state == TaskState::Paused,
              .canRetry = retryable(task),
              .canRetryNow = retryableNow(task),
+             .waitsOffline = waits_offline,
              .canCancel = inLine(task.state) && task.state != TaskState::Failed,
              .forced = task.forced,
              .canForce = can_force,
@@ -1163,11 +1186,12 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
         row.summary = lineSummary(tasks, queue_running, schedule_blocked, next_schedule_start,
                                   context.disconnected);
     }
-    row.problems = problemsOf(tasks, context.offline);
-    if (row.summary.isEmpty() && in_line) {
-        row.problems.append({.text = kDisconnected, .count = active});
+    row.problems = problemsOf(tasks, context.offline, active > 0);
+    if (context.disconnected && std::ranges::any_of(tasks, movingTransfer)) {
+        row.problems.prepend({.text = kDisconnected, .whole = kDisconnected, .count = active});
     }
     row.problemText = problemText(row.problems);
+    row.problemWhole = problemText(row.problems, &DownloadProblem::whole);
     row.engineLine = engineLine(jd_folders);
     row.running = active > 0;
     row.activeCount = active;
@@ -1202,10 +1226,11 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
         } else if (replaced > 0) {
             const auto why = display::absence(library::FileState::Replaced);
             row.problems = {{.text = withoutPeriod(why),
+                             .whole = withoutPeriod(why),
                              .count = replaced,
                              .action = QStringLiteral("disk"),
                              .actionText = actionText(QStringLiteral("disk"), false)}};
-            row.problemText = row.problems.first().text;
+            row.problemText = row.problemWhole = row.problems.first().text;
         } else if (done > 0 && away == done) {
             summary.append(withoutPeriod(display::absence(library::FileState::Away)));
         }
@@ -1706,8 +1731,10 @@ QString DownloadsView::actionFor(const Task& task) const {
 }
 
 // One per reason, whatever how many episodes share it: the failures first, then the most shared.
-// `offline`: that there is no connection is said over them, with its «Reintentar».
-QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks, bool offline) const {
+// `offline`: that there is no connection is said over them, with its «Reintentar». `counted_all`:
+// a single reason says how many too, for nothing else in the line tells of them.
+QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks, bool offline,
+                                                 bool counted_all) const {
     using downloads::TaskIssue;
     struct Reason {
         const Task* task = nullptr; // the first that has it
@@ -1724,7 +1751,7 @@ QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks, bool 
         return offline && waitsForConnection(task);
     };
     // The reason after a count, without a time.
-    const auto counted = [&unconnected](const Reason& reason) {
+    const auto counted = [&unconnected](const Reason& reason, bool whole = false) {
         const auto& task = *reason.task;
         const auto number = display::count(reason.count);
         if (unconnected(task)) {
@@ -1752,7 +1779,7 @@ QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks, bool 
             task.issue == TaskIssue::Quota
                 ? (waitsForTransferIt(task) ? api::Provider::TransferIt : api::Provider::Mega)
                 : (task.issueProvider ? task.issueProvider : task.provider);
-        return display::issueCount(task.issue, reason.count, server);
+        return display::issueCount(task.issue, reason.count, server, whole);
     };
     QList<Reason> reasons;
     for (const auto& task : tasks) {
@@ -1791,7 +1818,7 @@ QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks, bool 
         const bool b_failed = b.task->state == TaskState::Failed;
         return a_failed != b_failed ? a_failed : a.count > b.count;
     });
-    const bool several = reasons.size() > 1;
+    const bool several = reasons.size() > 1 || counted_all;
     const auto quota = manager_.megaQuota();
     QList<DownloadProblem> problems;
     for (const auto& reason : std::as_const(reasons)) {
@@ -1804,14 +1831,19 @@ QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks, bool 
             mega && (quota ? quota->known : task.issueDetail == downloads::kMegaStatedTime);
         const auto at = mega && quota ? quota->until : reason.at;
         QString text;
+        QString whole;
         if (several) {
             text = counted(reason);
+            whole = counted(reason, true);
             if (waits && at.isValid()) {
-                text += task.issue == TaskIssue::Quota || task.issue == TaskIssue::RateLimited
-                            ? QStringLiteral(" hasta las ")
-                        : one ? QStringLiteral(", se reintenta a las ")
-                              : QStringLiteral(", se reintentan a las ");
-                text += display::time(at);
+                const auto until =
+                    (task.issue == TaskIssue::Quota || task.issue == TaskIssue::RateLimited
+                         ? QStringLiteral(" hasta las ")
+                     : one ? QStringLiteral(", se reintenta a las ")
+                           : QStringLiteral(", se reintentan a las ")) +
+                    display::time(at);
+                text += until;
+                whole += until;
             }
         } else if (reason.offer != Offer::None) {
             const bool single = reason.servers.size() == 1;
@@ -1823,9 +1855,8 @@ QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks, bool 
                         : (single ? QStringLiteral(", que se descarga con JDownloader")
                                   : QStringLiteral(", que se descargan con JDownloader")));
         } else if (waits && (native(task) || task.issue != TaskIssue::Engine)) {
-            text = unconnected(task) ? QStringLiteral("En espera")
-                                     : withoutPeriod(display::issue(task));
-            if (at.isValid()) {
+            text = unconnected(task) ? waitText(at) : withoutPeriod(display::issue(task));
+            if (at.isValid() && !unconnected(task)) {
                 text += (frees ? QStringLiteral(" · se libera a las ")
                                : QStringLiteral(" · se reintenta a las ")) +
                         display::time(at);
@@ -1833,11 +1864,13 @@ QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks, bool 
         } else if (!one && (!reason.sameDetail || task.issue == TaskIssue::SourceRemoved ||
                             task.issue == TaskIssue::Integrity)) {
             text = counted(reason);
+            whole = counted(reason, true);
         } else {
             text = reason.detail;
         }
         problems.append(
             {.text = text,
+             .whole = whole.isEmpty() ? text : whole,
              .count = reason.count,
              .action = reason.action,
              .actionText = reason.action.isEmpty()
