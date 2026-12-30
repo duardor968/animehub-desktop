@@ -2057,6 +2057,13 @@ private slots:
                          QDir::toNativeSeparators(update.path(name + QStringLiteral(".bak"))));
         }
         update.writePlan(paths);
+        // A file of the player, that was open, waits for the next start.
+        const auto player = QStringLiteral("engines/mpv/player.txt");
+        const auto waiting = QStringLiteral(".update/pending-engines/") + player;
+        writeFileBytes(update.path(player), "old");
+        writeFileBytes(update.staged(player), "new");
+        update.put(player);
+        update.move(QStringLiteral(".update/staging/") + player, waiting);
         update.cutAmongTheFiles();
         QVERIFY(update.isReady());
         const QTemporaryDir temp;
@@ -2089,6 +2096,9 @@ private slots:
             QCOMPARE(readFileBytes(update.path(QStringLiteral("data/") + file)),
                      behavior == "healthy" ? QByteArray("after") : QByteArray("before"));
         }
+        QCOMPARE(readFileBytes(update.path(player)), QByteArray("old"));
+        QCOMPARE(readFileBytes(update.path(waiting)),
+                 behavior == "healthy" ? QByteArray("new") : QByteArray());
         QCOMPARE(content(), as_it_was);
     }
 
