@@ -975,8 +975,7 @@ private slots:
         world.init();
         world.add(nameOf(0), 1, TaskState::Completed);
         world.add(nameOf(0), 2, TaskState::Paused);
-        world.add(nameOf(0), 3, TaskState::Paused,
-                  [](downloads::Task& task) { task.held = true; });
+        world.add(nameOf(0), 3, TaskState::Paused, [](downloads::Task& task) { task.held = true; });
         world.open();
         QList<double> left;
         for (const auto& task : world.f.manager->tasks()) {
