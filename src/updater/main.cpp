@@ -1537,6 +1537,20 @@ constexpr wchar_t kCannotOpen[] =
     L"No se pudo abrir AnimeHub: faltan archivos del programa o están dañados.\n\nVuelve a "
     L"instalar AnimeHub: tu biblioteca y tus descargas se conservan.";
 
+// What the opener is to find there, for an update whose plan has gone: the version there is, or,
+// if that is the one of before again, the one that did not stay, as the plan said.
+std::string versionToCome(const fs::path& install) {
+    const std::string there = installedVersion(install); // one put back may have no manifest
+    const auto back = installedManifest(install / L".update" / L"rollback.json");
+    const auto* failed = back ? back->field("failedVersion") : nullptr;
+    const auto* restored = back ? back->field("restoredVersion") : nullptr;
+    // An update that goes on may find the one of another there, until AnimeHub reads it.
+    return failed != nullptr && restored != nullptr &&
+                   (there.empty() || restored->asString() == there)
+               ? failed->asString()
+               : there;
+}
+
 bool isUpdating(const fs::path& install) {
     // One of another account is known only by its lock, and one of before 1.0 has none.
     return isExecutableRunningAtPath(install / L".update" / L"AnimeHubUpdater-run.exe") ||
@@ -1653,8 +1667,8 @@ bool openThroughTheUpdate(const std::vector<std::wstring>& args, bool quiet) {
             CloseHandle(waiting);
         }
     }
-    std::vector<std::wstring> order{
-        L"--open-once-updated", utf8ToWide(plan ? plan->newVersion : installedVersion(install))};
+    std::vector<std::wstring> order{L"--open-once-updated",
+                                    utf8ToWide(plan ? plan->newVersion : versionToCome(install))};
     if (quiet) {
         order.emplace_back(L"--quiet");
     }

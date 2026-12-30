@@ -874,6 +874,64 @@ public:
 private:
     HANDLE file_;
 };
+
+// An update that is over but for its updater, that still has the folder, and the one that the first
+// press left waiting to open AnimeHub.
+class UpdateThatEnds {
+public:
+    explicit UpdateThatEnds(CutUpdate& update) : update_(update) {}
+
+    // Ends the update for real, with that code.
+    [[nodiscard]] bool begins(int code) {
+        update_.cutAmongTheFiles();
+        if (!update_.isReady() || update_.apply() != code || !update_.isClosed()) {
+            return false;
+        }
+        updater_.emplace(update_.path(CutUpdate::kLock), 0);
+        return updater_->is() &&
+               QFile::copy(QStringLiteral(ANIMEHUB_UPDATER_EXECUTABLE),
+                           update_.path(QStringLiteral(".update/AnimeHubUpdater-run.exe"))) &&
+               QFile::copy(QStringLiteral(ANIMEHUB_UPDATER_EXECUTABLE), update_.path(kOpener));
+    }
+    // One more press, that began while the updater stood in for AnimeHub: whoever waited gives way.
+    [[nodiscard]] bool press(const QStringList& arguments) {
+        const auto program = QStringLiteral("AnimeHub.exe");
+        const auto kept = QStringLiteral(".update/kept.exe");
+        first_.start(update_.path(kOpener),
+                     QStringList{QStringLiteral("--open-once-updated"), QStringLiteral("1.0.1"),
+                                 QStringLiteral("--")} +
+                         arguments);
+        if (!first_.waitForStarted()) {
+            return false;
+        }
+        update_.move(program, kept);
+        QProcess late;
+        if (!QFile::copy(QStringLiteral(ANIMEHUB_UPDATER_EXECUTABLE), update_.path(program))) {
+            return false;
+        }
+        late.start(update_.path(program), arguments);
+        const bool left =
+            late.waitForFinished(20'000) && late.exitCode() == 0 && first_.waitForFinished(5'000);
+        update_.move(kept, program);
+        return left && update_.isReady() && isAnyoneWaiting();
+    }
+    [[nodiscard]] bool isAnyoneWaiting() const {
+        return UpdateService::isExecutableRunningAtPath(update_.path(kOpener));
+    }
+    [[nodiscard]] bool isAnyoneOpen() const {
+        return UpdateService::isExecutableRunningAtPath(
+            update_.path(QStringLiteral("AnimeHub.exe")));
+    }
+    void letEnd() {
+        updater_.reset();
+    }
+
+private:
+    static inline const auto kOpener = QStringLiteral(".update/AnimeHubOpener.exe");
+    CutUpdate& update_;
+    std::optional<Held> updater_;
+    QProcess first_;
+};
 #endif
 
 } // namespace
@@ -1920,6 +1978,9 @@ private slots:
         QTRY_VERIFY(!UpdateService::isExecutableRunningAtPath(
             update.path(QStringLiteral(".update/AnimeHubOpener.exe"))));
         QTRY_VERIFY(!animehub::platform::isFileInUse(update.path(CutUpdate::kLock)));
+        // And who has just been opened has said so.
+        QTRY_VERIFY(
+            !UpdateService::isExecutableRunningAtPath(update.path(QStringLiteral("AnimeHub.exe"))));
         QCOMPARE(update.opened(), opened);
         UpdateService::removeEarlierCopy(update.path()); // what one that was ending had in use
         QVERIFY(update.isClosed());
@@ -2001,6 +2062,94 @@ private slots:
         QCOMPARE(late.exitCode(), there ? 0 : 12);
         QVERIFY(!QFileInfo::exists(update.path(QStringLiteral(".update/AnimeHubOpener.exe"))));
         QVERIFY(update.opened().isEmpty());
+    }
+
+    // Pressed as the updater ends: its plan has gone, and AnimeHub is the new one or the one of
+    // before. It opens as the first press was to open it.
+    void whoIsPressedAsTheUpdateEndsOpensItAsTheFirst_data() {
+        QTest::addColumn<QByteArray>("behavior");
+        QTest::addColumn<QByteArray>("note"); // of what went back, instead of the one there is
+        QTest::addColumn<bool>("held");       // so that nobody can read it
+        QTest::addColumn<bool>("manifest");
+        QTest::addColumn<QByteArray>("opened");
+        const QByteArray healthy = "healthy";
+        const QByteArray fails = "hand-over";
+        const QByteArray other = R"({"failedVersion":"1.0.0-rc","restoredVersion":"1.0.0"})";
+        const QByteArray same = R"({"failedVersion":"1.0.1","restoredVersion":"1.0.0"})";
+        const QByteArray with = "--sign-in|a \"b\" c\n";
+        QTest::newRow("forward") << healthy << QByteArray() << false << true << with;
+        QTest::newRow("forward, another went back") << healthy << other << false << true << with;
+        QTest::newRow("forward, it went back once") << healthy << same << false << true << with;
+        QTest::newRow("forward, a damaged note")
+            << healthy << other.first(20) << false << true << with;
+        QTest::newRow("forward, a note of nothing")
+            << healthy << QByteArray("[]") << false << true << with;
+        QTest::newRow("forward, a held note") << healthy << other << true << true << with;
+        QTest::newRow("and back") << fails << QByteArray() << false << true << QByteArray("\n");
+        QTest::newRow("and back, with the note of another")
+            << fails << other << false << true << QByteArray("\n");
+        QTest::newRow("and back, without a manifest")
+            << fails << QByteArray() << false << false << QByteArray("\n");
+    }
+    void whoIsPressedAsTheUpdateEndsOpensItAsTheFirst() {
+        QFETCH(QByteArray, behavior);
+        QFETCH(QByteArray, note);
+        QFETCH(bool, held);
+        QFETCH(bool, manifest);
+        QFETCH(QByteArray, opened);
+        const auto rollback = QStringLiteral(".update/rollback.json");
+        const auto aside = QStringLiteral(".update/kept.json");
+        CutUpdate update(behavior);
+        UpdateThatEnds ends(update);
+        QVERIFY(ends.begins(behavior == "healthy" ? 0 : 10));
+        QCOMPARE(QFileInfo::exists(update.path(rollback)), behavior != "healthy");
+        if (!note.isEmpty()) {
+            writeFileBytes(update.path(rollback), note);
+        }
+        std::optional<Held> unread;
+        if (held) {
+            unread.emplace(update.path(rollback), 0);
+            QVERIFY(unread->is());
+        }
+        if (!manifest) {
+            update.move(CutUpdate::kManifest, aside);
+        }
+        const QStringList with{QStringLiteral("--sign-in"), QStringLiteral("a \"b\" c")};
+        QVERIFY(ends.press(with));
+        QVERIFY(update.opened().isEmpty());
+        ends.letEnd();
+        QTRY_COMPARE_WITH_TIMEOUT(update.opened(), opened, 20'000);
+        QTRY_VERIFY(!ends.isAnyoneWaiting());
+        QTRY_VERIFY(!ends.isAnyoneOpen());
+        QCOMPARE(update.opened(), opened);
+        if (!manifest) {
+            update.move(aside, CutUpdate::kManifest);
+        }
+        QVERIFY(update.isClosed());
+        QVERIFY(update.isWhole(behavior == "healthy" ? "new" : "old"));
+    }
+
+    // Two of the version before, opened at once, may not know of each other: with one open already,
+    // nobody at the screen waits for another.
+    void whoIsPressedAsItGoesBackOpensNoSecondOne() {
+        CutUpdate update("hand-over");
+        UpdateThatEnds ends(update);
+        QVERIFY(ends.begins(10));
+        const auto stays = update.path(QStringLiteral("stay-open"));
+        writeFileBytes(stays, "");
+        QVERIFY(ends.press({QStringLiteral("--tray")}));
+        QProcess open;
+        open.start(update.path(QStringLiteral("AnimeHub.exe")), QStringList());
+        QVERIFY(open.waitForStarted());
+        QTRY_COMPARE_WITH_TIMEOUT(update.opened(), QByteArray("\n"), 20'000);
+        ends.letEnd();
+        QTRY_VERIFY_WITH_TIMEOUT(!ends.isAnyoneWaiting(), 20'000);
+        QVERIFY(open.state() == QProcess::Running);
+        QVERIFY(QFile::remove(stays));
+        QVERIFY(open.waitForFinished(5'000));
+        QTRY_VERIFY(!ends.isAnyoneOpen()); // a second one would have written how by now
+        QCOMPARE(update.opened(), QByteArray("\n"));
+        QVERIFY(update.isWhole("old"));
     }
 
     // One that has said something and waits to be read runs from the place that AnimeHub needs.
