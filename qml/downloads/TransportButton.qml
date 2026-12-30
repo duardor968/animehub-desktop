@@ -2,7 +2,8 @@ import QtQuick
 import AnimeHub
 import AnimeHub.Controls
 
-// Pauses a series or lets it go on.
+// Pauses a series or lets it go on. As wide whichever it says, for what goes beside it to stay in its
+// place.
 Button {
     id: root
 
@@ -11,18 +12,26 @@ Button {
     property string title
     property bool pauses
     property bool resumes
-    // As wide whichever it says, for what goes beside it to stay in its place.
-    property bool steady: false
-    readonly property real widest: Math.ceil(Math.max(letters.advanceWidth("Pausar"), letters.advanceWidth("Reanudar")))
+    // What is pressed was not meant for this series.
+    property bool deaf: false
+    // The widest text of those that take turns in its place.
+    property real place: Math.max(letters.advanceWidth("Pausar"), letters.advanceWidth("Reanudar"))
 
     wanted: pauses || resumes
-    margin: (flat ? 14 : 18) + (steady ? Math.max(0, widest - Math.ceil(letters.advanceWidth(text))) / 2 : 0)
+    margin: (flat ? 14 : 18) + Math.max(0, Math.ceil(place) - Math.ceil(letters.advanceWidth(text))) / 2
     text: pauses ? "Pausar" : "Reanudar"
     icon.source: Theme.source(pauses ? Theme.icon.pause : Theme.icon.play)
     icon.width: 14
     icon.height: 14
     Accessible.name: text + ", " + title
-    onClicked: pauses ? downloads.pauseSeries(slug) : downloads.resumeSeries(slug)
+    onClicked: {
+        if (deaf)
+            return
+        if (pauses)
+            downloads.pauseSeries(slug)
+        else
+            downloads.resumeSeries(slug)
+    }
 
     FontMetrics { id: letters; font: root.font }
 }

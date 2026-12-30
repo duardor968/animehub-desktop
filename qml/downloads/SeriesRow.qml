@@ -39,6 +39,7 @@ FocusScope {
     required property bool filesGone
     required property var problems
     required property string problemText
+    required property string problemWhole
     required property string problemAction
     required property string problemActionText
     required property DownloadEpisodesModel tasks
@@ -67,9 +68,10 @@ FocusScope {
     // [text, colour], in order.
     readonly property var line: lineWith(amountText)
     function lineWith(amount) {
-        const parts = later ? [[summary], [amount], [problemText, tone]]
-                      : running ? [[summary], [percentText], [runningSpeedText], [problemText, tone], [amount]]
-                              : [[problemText, tone], [summary], [percentText], [amount]]
+        const problem = [problemText, tone, problemWhole]
+        const parts = later ? [[summary], [amount], problem]
+                      : running ? [[summary], [percentText], [runningSpeedText], problem, [amount]]
+                              : [problem, [summary], [percentText], [amount]]
         if (compact)
             parts.push([aside])
         return parts.filter(part => part[0] !== "")
@@ -146,8 +148,8 @@ FocusScope {
         // Beside its buttons, never around them.
         AbstractButton {
             id: headerTrigger
-            x: -18
-            width: parent.width + 36
+            x: -10
+            width: parent.width + 28 // «Descargar» reaches further than its text
             height: parent.height
             focus: true
             focusPolicy: Qt.StrongFocus
@@ -214,9 +216,9 @@ FocusScope {
     // What it does; with no room for all of it, what there is of the series goes first.
     component Doing: StateLine {
         id: doing
-        parts: whole.advanceWidth > width ? root.lineWith("") : root.line
+        parts: measure.advanceWidth > width ? root.lineWith("") : root.line
 
-        TextMetrics { id: whole; font: doing.font; text: root.plainLine }
+        TextMetrics { id: measure; font: doing.font; text: root.plainLine }
     }
     component Body: Item {
         readonly property alias moreButton: moreOptions
@@ -349,11 +351,13 @@ FocusScope {
     Component {
         id: whenInLine
 
+        // What comes and goes, before what stays: nothing moves under the pointer. Narrow, with the
+        // other two, forcing it is left to «⋯».
         Row {
             spacing: 2
 
             Loader {
-                active: root.held && root.hasForceable
+                active: root.held && root.hasForceable && !(root.narrow && root.problemAction !== "" && transport.wanted)
                 visible: active
                 sourceComponent: Button {
                     flat: true
@@ -378,12 +382,29 @@ FocusScope {
                 actionText: root.problemActionText
             }
             TransportButton {
+                id: transport
                 flat: true
                 downloads: root.downloads
                 slug: root.slug
                 title: root.title
                 pauses: root.canPause && (root.running || root.problemAction === "")
-                resumes: !pauses && root.canResume && root.problemAction === ""
+                resumes: !pauses && root.canResume
+            }
+            // Pressed and gone, its place stays until the pointer leaves the row: what is before it
+            // does not come under the hand.
+            Item {
+                id: vacated
+                property bool kept: false
+                readonly property bool gone: !transport.wanted
+                onGoneChanged: kept = gone && over.hovered
+                Connections {
+                    target: over
+                    function onHoveredChanged() { vacated.kept = false }
+                }
+
+                visible: kept
+                width: transport.width
+                height: transport.height
             }
         }
     }

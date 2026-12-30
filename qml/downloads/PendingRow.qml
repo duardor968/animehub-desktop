@@ -24,8 +24,8 @@ Item {
     // Beside its button, never around it.
     AbstractButton {
         id: row
-        x: -18
-        width: parent.width + 36
+        x: -10
+        width: parent.width + 28 // «Descargar» reaches further than its text
         height: parent.height
         focusPolicy: Qt.StrongFocus
         Accessible.name: root.title + ", " + root.caption

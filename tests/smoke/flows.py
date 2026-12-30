@@ -313,6 +313,111 @@ def downloads_lead(app):
     expect(top["Completadas"] < top["Para descargar"], "what has just finished before what is missing")
 
 
+def one_taken_down(run, profile):
+    slow_downloads(run, profile)
+    run.files[f"f{run.library.by_title[FIRST]['id']}-2"] = "gone"
+
+
+@flow("downloads-steady", transfers=True, prepare=one_taken_down,
+      settings={"downloads/concurrent": "2"})  # fmt: skip
+def downloads_steady(app):
+    """Nothing moves under the hand: a series, a row and the whole queue paused and resumed, with an
+    episode that failed and others in line; and a second press is not for the series that comes."""
+    queue_three(app)
+    app.until("one of its episodes fails", lambda: states(app, FIRST).get(2) == "failed")
+
+    def on_top():
+        return app.js("app.downloads.headerTitle")
+
+    def box(**on):
+        return [round(side) for side in app.find(in_={"type": "LeadSeries"}, **on)[0]["box"]]
+
+    def places():
+        """Of what is always there on top, and of what goes under it."""
+        return {
+            "its button": box(type="TransportButton"),
+            "«Ver episodios»": box(name="heroEpisodesToggle"),
+            "«⋯»": box(like="Más opciones de "),
+            "its progress": box(type="ProgressBar"),
+            "«A continuación»": round(app.find(like="A continuación", role="Heading")[0]["box"][1]),
+        }
+
+    def stays(what):
+        time.sleep(0.5)  # what moves takes 200 ms
+        app.settle()
+        now = places()
+        moved = {name: (seen[name], place) for name, place in now.items() if seen[name] != place}
+        expect(not moved, f"{what}, everything where it was, and not {moved}")
+
+    def pause_queue(title):
+        app.click("Pausar cola")
+        app.until("the queue stops", lambda: app.sees("Reanudar cola"))
+        stays("with the queue paused")
+        expect(on_top() == title, f"{title} still on top, not {on_top()}")
+
+    time.sleep(0.5)
+    app.settle()
+    seen = places()
+    pause_queue(FIRST)
+    app.click("Reanudar cola")
+    app.until("it goes on", lambda: app.sees(f"Pausar, {FIRST}"))
+    stays("with the queue on its way again")
+
+    # The one that was going goes, another comes, and the second press of the two is lost.
+    x, y, width, height = app.find(f"Pausar, {FIRST}")[0]["box"]
+    app.step(at=[x + width / 2, y + height / 2], ms=200)
+    app.step(button="down")
+    app.step(button="up")
+    app.wait(f"app.downloads.headerTitle === '{SECOND}'")  # as it comes, before anything settles
+    app.step(button="down")
+    app.step(button="up")
+    stays("with another series on top")
+    expect("paused" not in states(app, SECOND).values(), "one press, one series")
+
+    # The first of the line is not the one that was going.
+    app.click(f"Reanudar, {FIRST}")
+    app.until("it is in line again", lambda: line_of(app)[:1] == [FIRST] and "queued" in states(app, FIRST).values())
+    pause_queue(SECOND)
+
+    # A row says the other thing in the same place, and what is before it does not come under the hand.
+    def edges(action):
+        time.sleep(0.3)
+        app.settle()
+        return [round(side) for side in app.find(f"{action}, {THIRD}")[0]["box"]]
+
+    app.click("Reanudar cola")
+    app.until("it goes on again", lambda: app.sees(f"Pausar, {THIRD}"))
+    before = edges("Pausar")
+    app.click(f"Pausar, {THIRD}")
+    app.until("the row pauses", lambda: app.sees(f"Reanudar, {THIRD}"))
+    expect(edges("Reanudar") == before, f"as wide as before: {before}, now {edges('Reanudar')}")
+    app.click("Pausar cola")
+    app.until("it can be forced", lambda: app.sees(f"Forzar descarga, {THIRD}"))
+    before = edges("Forzar descarga")
+    app.click(f"Reanudar, {THIRD}")
+    app.until("it is in line with the queue", lambda: not app.sees(f"Reanudar, {THIRD}"))
+    expect(edges("Forzar descarga") == before, "forcing it does not come under the hand")
+    app.send("away")
+    app.until("once the hand leaves, no empty place", lambda: edges("Forzar descarga")[0] > before[0])
+
+
+@flow("downloads-offline", variant="offline", transfers=True)
+def downloads_offline(app):
+    """Without a connection the band says so and has the button: each episode only until when."""
+    app.page("Descargas")
+    title = "Nagisa no Orchestra"
+    app.click(f"Descargar, {title}")
+    app.until("the band", lambda: app.sees("Reintentar"))
+    app.click(f"Ver episodios de {title}")
+    app.until("its episodes", lambda: len(app.find(like="Episodio ", role="ListItem")) == 6)
+    for episode in app.find(like="Episodio ", role="ListItem"):
+        expect("En espera · se reintenta a las " in episode["labels"][0], f"until when, not {episode['labels']}")
+    expect(not app.find(like="Reintentar ahora, Episodio "), "one button for all")
+    expect(not app.find(like="Pausar, Episodio "), "and none in its place")
+    app.click("Más opciones, Episodio 6")
+    expect(app.sees("Reintentar ahora", role="MenuItem"), "in its menu, all of it")
+
+
 @flow("downloads-foot", transfers=True, prepare=slow_downloads)
 def downloads_foot(app):
     """The bar at the foot from the first press to the end: without connection it says so and goes on

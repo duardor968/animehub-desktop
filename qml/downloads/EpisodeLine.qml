@@ -27,6 +27,7 @@ FocusScope {
     required property bool canResume
     required property bool canRetry
     required property bool canRetryNow
+    required property bool waitsOffline
     required property bool canCancel
     required property bool forced
     required property bool canForce
@@ -60,7 +61,9 @@ FocusScope {
     readonly property bool held: !later && (!downloads.queueRunning || downloads.scheduleBlocked)
     // One JDownloader never answered about may be there still: it is not taken out.
     readonly property bool canRemove: failed && canRetry
-    readonly property string mainAction: completed ? (hasFile ? "play" : "") : canRetry || canRetryNow ? "retry"
+    // The band over the page tries again all that waits for the connection.
+    readonly property string mainAction: completed ? (hasFile ? "play" : "") : waitsOffline ? ""
+                                         : canRetry || canRetryNow ? "retry"
                                          : later ? "start" : canResume ? "resume" : canPause ? "pause" : ""
     readonly property string fullTitle: title !== "" ? label + " · " + title : label
     readonly property Item menuAnchor: more.visible ? more : line
@@ -271,6 +274,7 @@ FocusScope {
         }
         // What moves it on, one at a time: the keyboard stays on it as it changes.
         Action {
+            id: act
             readonly property var way: ({
                 play: ["Ver", Theme.icon.play, () => root.downloads.play(root.taskId)],
                 retry: [root.canRetryNow ? "Reintentar ahora" : "Reintentar", Theme.icon.retry, root.retry],
@@ -279,10 +283,17 @@ FocusScope {
                 pause: ["Pausar", Theme.icon.pause, () => root.downloads.pause(root.taskId)]
             })[root.mainAction] ?? ["", "", null]
 
+            // As wide on pausing as on going on.
+            readonly property real widest: root.canPause || root.canResume
+                ? Math.max(letters.advanceWidth("Pausar"), letters.advanceWidth("Reanudar")) : 0
+
             visible: root.mainAction !== ""
+            margin: 14 + Math.max(0, Math.ceil(widest) - Math.ceil(letters.advanceWidth(text))) / 2
             text: way[0]
             icon.source: Theme.source(way[1])
             onClicked: way[2]()
+
+            FontMetrics { id: letters; font: act.font }
         }
         Tool {
             readonly property bool finds: root.completed && root.hasFile

@@ -26,8 +26,10 @@ Item {
     readonly property bool moving: downloads.headerMode === DownloadsView.Active
     // The figures, beside the words of the series or, narrow, under them.
     readonly property real figuresRoom: narrow ? 300 : 420
-    // What the speed takes under the words: all of it, or only the foot of the horizon.
-    property real speedFoot: moving ? (narrow ? 104 : 24) : 0
+    // What the speed takes under the words: all of it, or only the foot of the horizon. Its place stays
+    // while there is a queue, for nothing under it to move when it stops and goes on.
+    readonly property bool stays: downloads.headerMode !== DownloadsView.Failed
+    property real speedFoot: stays ? (narrow ? 104 : 24) : 0
     readonly property real overhang: narrow ? 0 : speedFoot
     readonly property string title: downloads.headerTitle
 
@@ -43,7 +45,7 @@ Item {
     readonly property var line: {
         if (row === null)
             return []
-        const problem = [row.problemText, tone]
+        const problem = [row.problemText, tone, row.problemWhole]
         return (runs ? [[row.summary], problem] : [problem, [row.summary]]).filter(part => part[0] !== "")
     }
 
@@ -72,6 +74,7 @@ Item {
         required property bool filesGone
         required property var problems
         required property string problemText
+        required property string problemWhole
         required property string problemAction
         required property string problemActionText
     }
@@ -89,17 +92,39 @@ Item {
         easing.type: Easing.OutCubic
     }
 
+    component Problem: ProblemButton {
+        width: implicitWidth - actions.lacking
+        deaf: arriving.running
+        downloads: root.downloads
+        slug: root.downloads.headerSlug
+        title: root.title
+        actionText: root.row?.problemActionText ?? ""
+    }
+
     TapHandler {
         acceptedButtons: Qt.RightButton
         onTapped: root.menuRequested(root.row, null)
     }
     Keys.onMenuPressed: menuRequested(row, more)
 
+    // Another series comes under the same buttons: for a moment, a second press was for the one before.
+    readonly property string slug: downloads.headerSlug
+    property string before
+    onSlugChanged: {
+        if (before !== "" && slug !== "")
+            arriving.restart()
+        before = slug
+    }
+    Timer { id: arriving; interval: 600 }
+
     // The button that is always there.
     function focusEpisodes(reason) { episodes.forceActiveFocus(reason) }
 
     Item {
         id: subject
+        // What its words have beside the figures, whether these are on view or not.
+        readonly property real beside: root.width - (root.narrow ? 0 : root.figuresRoom + 48) - words.x
+
         width: root.narrow || !root.moving ? parent.width : parent.width - root.figuresRoom - 48
         height: Math.max(poster.height, words.implicitHeight)
 
@@ -136,7 +161,7 @@ Item {
                 id: heading
                 readonly property Label label: contentItem as Label
 
-                width: Math.min(Math.ceil(implicitWidth), parent.width)
+                width: Math.min(Math.ceil(implicitWidth), subject.beside)
                 text: root.title
                 color: Tokens.ink
                 font.family: Tokens.display
@@ -172,7 +197,7 @@ Item {
             // This line and the next one are always there: on stopping and going on, nothing under them
             // moves.
             ProgressBar {
-                width: Math.min(parent.width, 560)
+                width: Math.min(subject.beside, 560)
                 value: root.downloads.headerProgress
                 indeterminate: root.moving && !root.downloads.disconnected && root.downloads.headerProgress === 0
                 tone: root.moving && !root.downloads.disconnected ? Tokens.accent : Tokens.muted
@@ -213,40 +238,49 @@ Item {
                 width: parent.width
                 height: actions.y + actions.height
 
-                // Beside the speed there may be no room for a problem's too: this one stays as its icon.
+                // What pauses it or moves it on goes first, as wide whichever it is, and what comes and
+                // goes, last: the rest stays in its place.
                 Bar {
                     id: actions
                     y: 6
-                    available: words.width
+                    available: root.width - words.x
                     yields: [transport]
 
-                    ProblemButton {
-                        width: implicitWidth - actions.lacking
-                        downloads: root.downloads
-                        slug: root.downloads.headerSlug
-                        title: root.title
-                        problem: root.problemAction
-                        actionText: root.row?.problemActionText ?? ""
+                    readonly property real place: Math.max(...["Pausar", "Reanudar", "Forzar descarga", "Reintentar ahora"]
+                                                           .map(text => letters.advanceWidth(text)))
+                    function marginOf(text) {
+                        return 18 + Math.max(0, Math.ceil(place) - Math.ceil(letters.advanceWidth(text))) / 2
+                    }
+                    FontMetrics { id: letters; font: episodes.font }
+
+                    Problem {
+                        problem: transport.wanted ? "" : root.problemAction
+                        margin: actions.marginOf(text)
                     }
                     TransportButton {
                         id: transport
-                        steady: true
+                        deaf: arriving.running
+                        place: actions.place
                         downloads: root.downloads
                         slug: root.downloads.headerSlug
                         title: root.title
                         pauses: root.canPause && (root.runs || root.problemAction === "")
-                        resumes: !pauses && (root.row?.canResume ?? false) && root.problemAction === ""
+                        resumes: !pauses && (root.row?.canResume ?? false)
                     }
                     Button {
                         wanted: (root.row?.hasForceable ?? false) && !root.canPause && root.problemAction === ""
                                 && !(root.row?.canResume ?? false)
+                        margin: actions.marginOf(text)
                         text: "Forzar descarga"
                         icon.source: Theme.source(Theme.icon.force)
                         icon.width: 14
                         icon.height: 14
                         Accessible.name: text + ", " + root.title
                         hint: "Empieza ya, sin esperar a la cola ni al horario"
-                        onClicked: root.downloads.forceSeries(root.downloads.headerSlug)
+                        onClicked: {
+                            if (!arriving.running)
+                                root.downloads.forceSeries(root.downloads.headerSlug)
+                        }
                     }
                     Button {
                         id: episodes
@@ -265,6 +299,7 @@ Item {
                         Accessible.name: "Más opciones de " + root.title
                         onClicked: root.menuRequested(root.row, more)
                     }
+                    Problem { problem: transport.wanted ? root.problemAction : "" }
                 }
             }
         }

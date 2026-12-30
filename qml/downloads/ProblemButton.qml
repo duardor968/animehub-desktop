@@ -11,6 +11,8 @@ Button {
     property string title
     property string problem // DownloadProblem::action
     property string actionText
+    // What is pressed was not meant for this series.
+    property bool deaf: false
 
     wanted: problem !== ""
     text: actionText
@@ -19,5 +21,8 @@ Button {
     icon.width: 14
     icon.height: 14
     Accessible.name: text + ", " + title
-    onClicked: downloads.fixProblem(slug, problem)
+    onClicked: {
+        if (!deaf)
+            downloads.fixProblem(slug, problem)
+    }
 }
