@@ -174,6 +174,7 @@ Item {
                     visible: choices.count === 0
                     text: "Todos los animes de la biblioteca están en esta franquicia."
                     color: Tokens.secondary
+                    lineHeight: 1.2
                     wrapMode: Text.Wrap
                 }
                 Notice {
