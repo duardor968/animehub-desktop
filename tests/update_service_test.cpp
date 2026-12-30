@@ -606,14 +606,20 @@ public:
         put(name);
     }
     // As a cut leaves it among the files: the updater in the place of AnimeHub, and one file
-    // changed.
-    void cutAmongTheFiles() {
+    // changed. `linked`: on a disk where a file has more than one name.
+    void cutAmongTheFiles(bool linked = true) {
         writeJournal("applying");
         const auto program = QStringLiteral("AnimeHub.exe");
         move(program, QStringLiteral(".update/backup/") + program);
         const auto updater = QStringLiteral(ANIMEHUB_UPDATER_EXECUTABLE);
-        ready_ = QFile::copy(updater, path(program)) &&
-                 QFile::copy(updater, aside(QStringLiteral(".stand-in"))) && ready_;
+        const auto stand_in = aside(QStringLiteral(".stand-in"));
+        ready_ =
+            QFile::copy(updater, stand_in) &&
+            (linked ? CreateHardLinkW(native(program).toStdWString().c_str(),
+                                      QDir::toNativeSeparators(stand_in).toStdWString().c_str(),
+                                      nullptr) != FALSE
+                    : QFile::copy(updater, path(program))) &&
+            ready_;
         replace(files().first());
     }
     [[nodiscard]] bool isStandInThere() const {
@@ -1957,13 +1963,19 @@ private slots:
     // The one that is late, when the first has already done it all.
     void whoIsPressedLateLeavesItToTheFirst_data() {
         QTest::addColumn<bool>("ended");
-        QTest::newRow("still at it") << false;
-        QTest::newRow("with the update ended") << true;
+        QTest::addColumn<bool>("linked");
+        QTest::addColumn<bool>("there");
+        QTest::newRow("still at it") << false << true << true;
+        QTest::newRow("with the update ended") << true << true << true;
+        QTest::newRow("moved aside, with the update ended") << true << false << true;
+        QTest::newRow("without the program") << true << false << false;
     }
     void whoIsPressedLateLeavesItToTheFirst() {
         QFETCH(bool, ended);
+        QFETCH(bool, linked);
+        QFETCH(bool, there);
         CutUpdate update;
-        update.cutAmongTheFiles();
+        update.cutAmongTheFiles(linked);
         Held first(update.path(QStringLiteral(".update/stand-in.lock")), 0);
         QVERIFY(update.isReady() && first.is());
         QProcess late;
@@ -1972,26 +1984,42 @@ private slots:
         late.start(update.path(program), QStringList());
         QVERIFY(late.waitForStarted());
         if (ended) {
-            update.move(program, QStringLiteral(".update/backup/running/") + program);
+            if (!linked) {
+                update.move(program, QStringLiteral(".update/backup/running/") + program);
+            }
+            const auto native = [](const QString& path) {
+                return QDir::toNativeSeparators(path).toStdWString();
+            };
+            QVERIFY(!there || MoveFileExW(native(update.staged(program)).c_str(),
+                                          native(update.path(program)).c_str(),
+                                          MOVEFILE_REPLACE_EXISTING) != FALSE);
             QVERIFY(QFile::remove(update.path(CutUpdate::kPlan)) && update.isReady());
             first.letGo();
         }
-        QCOMPARE(desktop.message(4'000, true), QString());
+        QCOMPARE(desktop.message(4'000, true).isEmpty(), there);
         QVERIFY(late.waitForFinished(5'000));
-        QCOMPARE(late.exitCode(), 0);
+        QCOMPARE(late.exitCode(), there ? 0 : 12);
         QVERIFY(!QFileInfo::exists(update.path(QStringLiteral(".update/AnimeHubOpener.exe"))));
         QVERIFY(update.opened().isEmpty());
     }
 
     // One that has said something and waits to be read runs from the place that AnimeHub needs.
-    void whoRunsInThePlaceOfAnimeHubIsMovedAside_data() {
-        whatWaitsForThePlayerIsOfTheUpdate_data();
+    void whoRunsInThePlaceOfAnimeHubStopsNothing_data() {
+        QTest::addColumn<QByteArray>("behavior");
+        QTest::addColumn<int>("code");
+        QTest::addColumn<bool>("linked");
+        for (const bool linked : {true, false}) {
+            const auto* where = linked ? "" : ", moved aside";
+            QTest::addRow("forward%s", where) << QByteArray("healthy") << 0 << linked;
+            QTest::addRow("and back%s", where) << QByteArray("hand-over") << 10 << linked;
+        }
     }
-    void whoRunsInThePlaceOfAnimeHubIsMovedAside() {
+    void whoRunsInThePlaceOfAnimeHubStopsNothing() {
         QFETCH(QByteArray, behavior);
         QFETCH(int, code);
+        QFETCH(bool, linked);
         CutUpdate update(behavior);
-        update.cutAmongTheFiles();
+        update.cutAmongTheFiles(linked);
         QVERIFY(update.isReady());
         QProcess says;
         UnseenDesktop desktop(says);

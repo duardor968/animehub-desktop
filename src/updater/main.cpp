@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <cwchar>
 #include <filesystem>
@@ -587,6 +588,19 @@ fs::path thisProgram() {
     std::array<wchar_t, 32768> self{};
     GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
     return self.data();
+}
+
+// Whether the file with the name this program was opened by is still this program, or is not read.
+// By where it runs it is not known: what has more names may lose one while it runs, and the program
+// keeps it.
+bool isStillInPlace() {
+    const auto* self = reinterpret_cast<const char*>(GetModuleHandleW(nullptr));
+    const auto at = reinterpret_cast<const IMAGE_DOS_HEADER*>(self)->e_lfanew;
+    // What follows changes as it is loaded.
+    std::array<char, offsetof(IMAGE_NT_HEADERS, OptionalHeader.ImageBase)> there{};
+    std::ifstream file(thisProgram(), std::ios::binary);
+    file.seekg(at).read(there.data(), there.size());
+    return !file || std::equal(there.begin(), there.end(), self + at);
 }
 
 // A file that a single program has at a time, whoever started it and from whichever account. It has
@@ -1176,7 +1190,8 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
                                   isExecutableRunningAtPath(place));
     };
     // AnimeHub.exe again, in one step too. Whoever runs from the place this program had there, as
-    // one that says something and waits to be read, is moved aside if it does not end in 3 s.
+    // one that says something and waits to be read, only hinders where there are no other names:
+    // it is moved aside if it does not end in 3 s.
     const auto standOut = [&](const fs::path& ready, const fs::path& running) {
         return moveFileWithRetry(ready, inPlace(program)) ||
                (!isInUse(ready) &&
@@ -1609,8 +1624,8 @@ bool openThroughTheUpdate(const std::vector<std::wstring>& args, bool quiet) {
     }
     const auto plan = loadPlan(plan_path);
     if (!isUpdating(install)) {
-        if (!plan && !std::ranges::contains(processesAtPath(self), GetCurrentProcessId())) {
-            return true; // moved aside by an update that has ended since, and is opened already
+        if (!plan && !isStillInPlace()) {
+            return true; // the update has ended since: whoever began it opens AnimeHub
         }
         // As AnimeHub does: it is tried once, or it would go on for ever.
         const fs::path half = work / L"AnimeHubUpdater-run.exe.tmp";
