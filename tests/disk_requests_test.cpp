@@ -76,6 +76,7 @@ class DiskRequestsTest final : public QObject {
     QList<std::chrono::nanoseconds> waited_; // what the window gave each time
     std::chrono::milliseconds takes_{0};     // how long the window has waited when it is answered
     QStringList done_;
+    QString known_; // the disk that what runs now has found
 
     // That one, that appends its name when it is done.
     DiskRequests::Request request(const QString& name, const QString& disk = u"a"_s) {
@@ -98,9 +99,11 @@ private slots:
         who_ = std::make_unique<QObject>();
         waited_.clear();
         done_.clear();
+        known_.clear();
         takes_ = 0ms;
         requests_ = std::make_unique<DiskRequests>(
             [this](const auto& paths) { return disks_->lookAt(paths); },
+            [this](const auto& paths) { return paths.folders.contains(known_); },
             [this](QSemaphore& answered, std::chrono::nanoseconds at_most) {
                 waited_.append(at_most);
                 QThread::sleep(takes_);
@@ -192,6 +195,7 @@ private slots:
         disks_->sleep(u"a"_s);
         done_.clear();
         requests_->ask(named(u"asleep"_s));
+        turns(); // on a loaded computer it may have taken the patience of this one
         QVERIFY(requests_->ask(named(u"awake"_s, u"b"_s)));
         disks_->wake(u"a"_s);
         turns();
@@ -322,6 +326,32 @@ private slots:
         QTRY_COMPARE(done_.size(), 2);
         turns();
         QCOMPARE(done_, (QStringList{u"one"_s, u"more"_s}));
+    }
+
+    // What was found for what runs now is not looked for again: it is done at once, but in its
+    // line.
+    void whatIsKnownIsNotLookedFor() {
+        known_ = u"a"_s;
+        auto one = request(u"one"_s);
+        one.act = [this] { done_.append(u"one"_s); };
+        disks_->sleep(u"b"_s);
+        auto first = request(u"first"_s, u"b"_s);
+        first.what = u"name"_s;
+        requests_->ask(first);
+        one.what = first.what;
+        QVERIFY(requests_->ask(one));
+        QVERIFY(!requests_->waits(who_.get(), first.what)); // in its place
+        one.stands = [] { return false; };
+        QVERIFY(requests_->ask(one));
+        QCOMPARE(done_, QStringList{u"one"_s});
+        first.line = u"line"_s;
+        requests_->ask(first);
+        auto next = request(u"next"_s);
+        next.line = first.line;
+        QVERIFY(!requests_->ask(next));
+        QTRY_COMPARE(disks_->looks(), (QStringList{u"b"_s, u"b"_s}));
+        disks_->wake(u"b"_s);
+        QTRY_COMPARE(done_, (QStringList{u"one"_s, u"first"_s, u"next"_s}));
     }
 
     // AnimeHub closes: what waits is not done, and nobody is told that it waits.

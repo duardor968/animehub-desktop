@@ -23,9 +23,10 @@ QSet<QString> foldersOf(const DiskRequests::Paths& paths) {
 
 } // namespace
 
-DiskRequests::DiskRequests(std::function<Look(const Paths& paths)> look_at, Patience patience,
-                           QObject* parent)
-    : QObject(parent), look_at_(std::move(look_at)), patience_(std::move(patience)) {
+DiskRequests::DiskRequests(std::function<Look(const Paths& paths)> look_at, Known known,
+                           Patience patience, QObject* parent)
+    : QObject(parent), look_at_(std::move(look_at)), known_(std::move(known)),
+      patience_(std::move(patience)) {
     said_timer_.setSingleShot(true);
     connect(&said_timer_, &QTimer::timeout, this, &DiskRequests::tell);
 }
@@ -42,6 +43,11 @@ bool DiskRequests::ask(Request request) {
     connect(request.who, &QObject::destroyed, this, &DiskRequests::settle, Qt::UniqueConnection);
     Waiting waiting{.id = ++last_id_, .request = std::move(request)};
     waiting.since.start();
+    if (!in_line && known_(waiting.request.paths)) {
+        settle(); // it may have taken the place of one that waited
+        run(waiting.request, [](const auto& act) { act(); });
+        return true;
+    }
     if (!in_line) {
         const bool patient = this->patient(waiting.request.paths);
         look(waiting);
@@ -55,7 +61,7 @@ bool DiskRequests::ask(Request request) {
             const bool answered = patience_(waiting.round->answered, left);
             spent_ += std::max(std::chrono::nanoseconds(1), waited.durationElapsed());
             if (answered) {
-                settle(); // it may have taken the place of one that waited
+                settle(); // as above
                 run(waiting.request, waiting.round->found);
                 return true;
             }

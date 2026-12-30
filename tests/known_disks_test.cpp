@@ -374,6 +374,7 @@ private slots:
                 QCOMPARE_GT(asked(), 0);
                 ++done;
             }));
+            disks.lookAgain();
             QCOMPARE(disks.file(path), FileState::Here);
             QCOMPARE_GT(asked(), 0);
             ++done;

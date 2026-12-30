@@ -211,6 +211,10 @@ void DownloadManager::dropStaging(qint64 id) {
 }
 
 void DownloadManager::submitJd(qint64 id, const QList<api::ResolvedLink>& links) {
+    onceItsDiskAnswers(id, u"hand over"_s, [this, id, links] { handOver(id, links); });
+}
+
+void DownloadManager::handOver(qint64 id, const QList<api::ResolvedLink>& links) {
     auto& task = tasks_[id];
     live_[id].jdLaunches = 0; // each hand-over may start JDownloader again
     if (links.isEmpty()) {
@@ -225,9 +229,7 @@ void DownloadManager::submitJd(qint64 id, const QList<api::ResolvedLink>& links)
             u"Configura JDownloader en este equipo o conecta tu cuenta de MyJDownloader en Ajustes."_s);
         return;
     }
-    disks().lookAgain();
-    if (diskAway(task)) {
-        fail(id, TaskIssue::Storage); // it waits
+    if (leftWithItsDisk(id)) {
         return;
     }
     if (!disks().make(task.engineDestination)) {
@@ -540,11 +542,16 @@ void DownloadManager::observeJd(qint64 id, const QJsonArray& links) {
     } else if (speed_changed) {
         emit taskChanged(id);
     }
-    if (!finished || running || extracting)
-        return;
+    if (finished && !running && !extracting) {
+        onceItsDiskAnswers(id, u"finish"_s, [this, id] { takeFromJd(id); });
+    }
+}
+
+void DownloadManager::takeFromJd(qint64 id) {
     if (leftWithItsDisk(id)) { // what JDownloader left is on it, or on whatever has its place
         return;
     }
+    auto& task = tasks_[id];
     const auto files = jd::verifiedMedia(task.engineDestination);
     if (files.isEmpty()) {
         fail(id, TaskIssue::Storage, u"JDownloader terminó, pero no dejó ningún vídeo."_s);

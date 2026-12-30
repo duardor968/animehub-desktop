@@ -1441,7 +1441,6 @@ void AppController::quit() {
         QCoreApplication::quit();
         return;
     }
-    downloads_->disks().requests().drop();
     downloads_->shutdown([this] {
         // The updater replaces the files AnimeHub would be starting from.
         if (update_service_ && !restarting_) {

@@ -344,7 +344,11 @@ private:
     void resolve(qint64 id);
     void tryCandidate(qint64 id, quint64 generation, QList<api::ResolvedLink> candidates, int index,
                       TaskIssue last_issue);
+    // Once its disk answers, which may have gone to sleep since its turn came.
     void startTransfer(qint64 id, api::Provider provider, const QString& source_id, const QUrl& url,
+                       qint64 size, const QString& provider_name,
+                       std::optional<mega::FileLink> mega_link);
+    void writeTransfer(qint64 id, api::Provider provider, const QString& source_id, const QUrl& url,
                        qint64 size, const QString& provider_name,
                        std::optional<mega::FileLink> mega_link);
     void poll();
@@ -355,6 +359,7 @@ private:
     // Every link goes in one package: JDownloader takes them as mirrors of one file and picks
     // the server itself.
     void submitJd(qint64 id, const QList<api::ResolvedLink>& links);
+    void handOver(qint64 id, const QList<api::ResolvedLink>& links); // with its disk there
     // The links JDownloader found: offline ones and ones of another size leave, and the rest
     // share one name so JDownloader downloads only one of them.
     void keepMirrors(qint64 id, QJsonArray links);
@@ -378,10 +383,14 @@ private:
     void jdRequest(qint64 id, const QString& path, const QJsonArray& params,
                    myjd::Client::Callback<QJsonValue> done);
     void observeJd(qint64 id, const QJsonArray& links);
+    void takeFromJd(qint64 id); // what it has downloaded
     void cancelJd(qint64 id, bool collector = false);
     void cancelled(qint64 id); // JDownloader has nothing of it
     void finishTransfer(qint64 id);
+    void takeTransfer(qint64 id); // what aria2 has downloaded
     void verifyMega(qint64 id);
+    void takeVerified(qint64 id, const QString& source, const QString& destination,
+                      const std::expected<void, mega::CryptoError>& result);
     // The video this task already left under its final name, if the disk proves it.
     [[nodiscard]] std::optional<QString> finishedFile(const Task& task, qint64 size) const;
     Recorded record(const FinishedFile& file, bool wait);
@@ -400,17 +409,25 @@ private:
     void wait(qint64 id, TaskIssue issue, const QDateTime& until, const QString& detail = {});
     void retryLater(qint64 id, TaskIssue issue, const QString& detail = {});
     void fail(qint64 id, TaskIssue issue, const QString& detail = {});
+    void failNow(qint64 id, TaskIssue issue, const QString& detail);
+    // Does `act` with a task once the disk its video goes to answers (KnownDisks::requests), if
+    // nothing else has become of it by then. `more`: other folders it needs.
+    void onceItsDiskAnswers(qint64 id, const QString& what, std::function<void()> act,
+                            const QStringList& more = {});
+    // The files in those that finished right before AnimeHub closed.
+    void settle(const QStringList& folders);
     // Whether the disk the task's video goes to is not there: its folder is not made again on
     // whatever has its place. The task waits, and goes on by itself once the disk is back.
     [[nodiscard]] bool diskAway(const Task& task);
     // Notes that `id`, which JDownloader is letting go of, was asked for again. False for any
     // other.
     bool askAgain(qint64 id, TaskOrigin origin, bool held, bool forced);
-    [[nodiscard]] Task waitingForDisk(Task task);
+    [[nodiscard]] static Task waitingForDisk(Task task, FileState why);
     // Looks for the disk of `id`, which is about to write on it or to take what is there: if it is
     // not there, it waits for it from now on.
     bool leftWithItsDisk(qint64 id);
     void wakeForDisk();
+    void wakeThoseIn(const QStringList& folders);
     // Whether episodes may be asked for into `directory`, made if it has to be.
     [[nodiscard]] bool reachable(const QString& directory);
     void setState(qint64 id, TaskState state);
@@ -562,6 +579,9 @@ private:
     QList<std::function<void()>> room_askers_;
     bool reading_room_ = false;
     KnownDisks disks_;
+    // The disks of the queue as it was left that have not answered yet, by KnownDisks::placeOf():
+    // nothing of them starts until then.
+    QSet<QString> unsettled_;
     QNetworkAccessManager jd_network_;
     bool started_ = false;
     bool transfers_enabled_ = true;

@@ -79,6 +79,10 @@ public:
     [[nodiscard]] QString diskOf(const QString& folder) const;
     // diskOf() for a round of folders on one other thread, by what is known now.
     [[nodiscard]] std::function<QString(const QString&)> diskAsker();
+    // The folder that disks take turns at around `folder`, one for all that a disk has. Where none
+    // was seen yet, the download folder for what is in it, and `folder` itself for the rest. It
+    // does not look.
+    [[nodiscard]] QString placeOf(const QString& folder) const;
     // Whether what is downloaded to these two folders takes the room of one disk, by what is known
     // of them: it does not look.
     [[nodiscard]] bool shareDisk(const QString& folder, const QString& other) const;
@@ -204,6 +208,7 @@ private:
     void load();
     // For requests().
     [[nodiscard]] library::DiskRequests::Look lookAt(const library::DiskRequests::Paths& paths);
+    [[nodiscard]] bool hasFound(const library::DiskRequests::Paths& paths) const;
     // Runs `act` with what was found by what was `known`, if nothing else is by now.
     void with(const Seen& seen, const Known& known, const std::function<void()>& act);
     // The library's files, those that left it when their disk did included.

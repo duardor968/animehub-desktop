@@ -54,6 +54,7 @@ private:
                 return [](const std::function<void()>& act) { act(); };
             };
         },
+        [](const auto&) { return false; },
         [this](QSemaphore& answered, auto) { return !asleep_ && answered.tryAcquire(1, 30'000); }};
 };
 

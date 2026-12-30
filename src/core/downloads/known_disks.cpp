@@ -316,6 +316,7 @@ KnownDisks::KnownDisks(storage::Database& database, VolumeOf volume_of,
     : QObject(parent), database_(database),
       requests_(
           [this](const auto& paths) { return lookAt(paths); },
+          [this](const auto& paths) { return hasFound(paths); },
           patience ? std::move(patience)
                    : [](QSemaphore& answered,
                         auto at_most) { return answered.tryAcquire(1, QDeadlineTimer(at_most)); }) {
@@ -393,6 +394,9 @@ library::DiskRequests::Look KnownDisks::lookAt(const library::DiskRequests::Path
         }
         for (const auto& folder : paths.folders) {
             static_cast<void>(known.look(folder, seen));
+            if (const auto* place = known.memory.placeOf(folder)) {
+                static_cast<void>(known.look(place->folder, seen)); // for isLost()
+            }
         }
         seen.files = std::move(files);
         // Run by requests(), and so on this thread and while this is there.
@@ -400,6 +404,16 @@ library::DiskRequests::Look KnownDisks::lookAt(const library::DiskRequests::Path
             with(seen, known, act);
         };
     };
+}
+
+bool KnownDisks::hasFound(const library::DiskRequests::Paths& paths) const {
+    return found_ &&
+           std::ranges::all_of(
+               paths.files,
+               [this](const QString& path) { return seen_.files.contains(keyOf(path)); }) &&
+           std::ranges::all_of(paths.folders, [this](const QString& folder) {
+               return seen_.folders.contains(keyOf(folder));
+           });
 }
 
 void KnownDisks::with(const Seen& seen, const Known& known, const std::function<void()>& act) {
@@ -474,6 +488,13 @@ std::function<QString(const QString&)> KnownDisks::diskAsker() {
     return [known = known_, seen = std::make_shared<Seen>()](const QString& folder) {
         return known.diskOf(folder, *seen);
     };
+}
+
+QString KnownDisks::placeOf(const QString& folder) const {
+    const auto* place = known_.memory.placeOf(folder);
+    return place                                      ? place->folder
+           : util::isInside(folder, known_.directory) ? clean(known_.directory)
+                                                      : folder;
 }
 
 bool KnownDisks::shareDisk(const QString& folder, const QString& other) const {
@@ -608,9 +629,17 @@ bool KnownDisks::make(const QString& folder) {
 }
 
 void KnownDisks::learn(const QStringList& files) {
-    if (started_ && !files.isEmpty()) {
-        note(known_.sightsOf(files));
+    if (!started_ || files.isEmpty()) {
+        return;
     }
+    QStringList folders;
+    for (const auto& file : files) {
+        folders.append(folderOf(file));
+    }
+    folders.removeDuplicates();
+    requests_.ask({.who = this, .paths = {.folders = folders}, .act = [this, files] {
+                       note(known_.sightsOf(files));
+                   }});
 }
 
 void KnownDisks::expect(const QString& folder) {

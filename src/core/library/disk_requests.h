@@ -33,6 +33,8 @@ public:
     using Found = std::function<void(const std::function<void()>& act)>;
     // The look at some disks, on whichever thread it is run.
     using Look = std::function<Found()>;
+    // Whether what runs now has found those already: they are not asked for again.
+    using Known = std::function<bool(const Paths& paths)>;
     // Waits for `answered` on the window's thread, `at_most` that long: whether it came.
     using Patience = std::function<bool(QSemaphore& answered, std::chrono::nanoseconds at_most)>;
 
@@ -57,7 +59,7 @@ public:
     // And says that it waits after this: one that is awake never takes that long.
     static constexpr std::chrono::milliseconds kSaid{200};
 
-    DiskRequests(std::function<Look(const Paths& paths)> look_at, Patience patience,
+    DiskRequests(std::function<Look(const Paths& paths)> look_at, Known known, Patience patience,
                  QObject* parent = nullptr);
 
     // Whether it is done, in this same turn, or there was nothing to do; else, it waits.
@@ -93,6 +95,7 @@ private:
     void tell();
 
     std::function<Look(const Paths& paths)> look_at_;
+    Known known_;
     Patience patience_;
     QList<Waiting> waiting_; // in the order they were asked for
     quint64 last_id_ = 0;
