@@ -141,6 +141,28 @@ private slots:
         QCOMPARE(asked, 1 + 3); // the downloads, and the three folders of the files
     }
 
+    // One that was missing left the library, and is back: it counts at once, without waiting for
+    // the disk to be read again.
+    void whatComesBackCountsAtOnce() {
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 1, 1));
+        const auto path = fixture.keep(kA, 1);
+        page.show();
+        const auto again = [&page] {
+            page.view->setActive(false);
+            page.view->setActive(true);
+            return page.view->episodesText();
+        };
+        QVERIFY(QFile::remove(path));
+        page.view->readDisk();
+        QTRY_COMPARE(page.view->episodesText(), QStringLiteral("0 episodios en disco"));
+        QVERIFY(fixture.repo->removeEpisodeFile(kA, 1, path));
+        QCOMPARE(again(), QStringLiteral("0 episodios en disco"));
+        QCOMPARE(fixture.keep(kA, 1), path);
+        QCOMPARE(again(), QStringLiteral("1 episodio en disco"));
+    }
+
     // The disk was taken out: no figures of another one, and nothing moves.
     void saysThatTheDiskIsGone() {
         Page page;

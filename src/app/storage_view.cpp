@@ -127,6 +127,14 @@ void StorageView::refresh() {
         return;
     }
     stored_ = std::move(*files);
+    // What went to the bin since that reading may come back: it is not missing then.
+    QSet<QString> absent;
+    for (const auto& file : std::as_const(stored_)) {
+        if (absent_.contains(file.path)) {
+            absent.insert(file.path);
+        }
+    }
+    absent_ = std::move(absent);
     files_.clear();
     away_bytes_ = 0;
     QSet<EpisodeKey> away;
@@ -247,6 +255,7 @@ void StorageView::readFiles(const QString& directory, FileState state) {
         qint64 own = 0;
         qint64 elsewhere = 0;
         QSet<QString> absent;
+        bool away = false;
         QHash<QString, bool> here; // by folder: whether it is on that disk
         bool another = state == FileState::Replaced;
         for (const auto& file : files) {
@@ -255,7 +264,9 @@ void StorageView::readFiles(const QString& directory, FileState state) {
                 another = another || (state == FileState::Unknown && where == FileState::Replaced &&
                                       in_folder(file));
                 // Those of a folder that is gone come back with it.
-                if (!library::isAway(where) && !(gone && in_folder(file))) {
+                if (library::isAway(where)) {
+                    away = true;
+                } else if (!(gone && in_folder(file))) {
                     absent.insert(file.path);
                 }
                 continue;
@@ -277,8 +288,11 @@ void StorageView::readFiles(const QString& directory, FileState state) {
             app,
             [receiver, reading, disk = another ? Disk{} : disk,
              state = another ? FileState::Replaced : state, own, elsewhere,
-             absent = std::move(absent)] {
+             absent = std::move(absent), away] {
                 if (receiver && receiver->reading_ == reading) {
+                    if (away) {
+                        receiver->library_.verifyFilesAsync(); // it may be the first to miss them
+                    }
                     receiver->disk_ = disk;
                     receiver->disk_state_ = state;
                     receiver->own_ = own;
