@@ -989,6 +989,25 @@ private slots:
         QCOMPARE(world.told, QStringList{QStringLiteral("Descarga quitada")});
     }
 
+    // What is taken back is in its rows as soon as it is asked for.
+    void whatComesBackIsThereAtOnce() {
+        World world;
+        world.init();
+        world.add(nameOf(0), 1, TaskState::Paused);
+        world.add(nameOf(1), 1, TaskState::Paused, [](downloads::Task& task) { task.held = true; });
+        world.open();
+        world.view->cancelSeries(nameOf(0));
+        world.later->remove(nameOf(1));
+        QTRY_VERIFY(world.view->current()->rows().isEmpty());
+        QTRY_VERIFY(world.later->series()->rows().isEmpty());
+        world.view->undo();
+        world.view->catchUp();
+        QCOMPARE(world.view->current()->rows().size(), 1);
+        world.later->requests()->undo();
+        world.later->catchUp();
+        QCOMPARE(world.later->series()->rows().size(), 1);
+    }
+
     // Forty series of twenty-five episodes: chosen all at once within a frame.
     void choosingAllTakesNoTime() {
         World world;

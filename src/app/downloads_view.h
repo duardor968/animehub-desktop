@@ -418,6 +418,8 @@ public:
     // Moves the series' downloaded files to the Recycle Bin, then it leaves the list.
     Q_INVOKABLE void trashSeries(const QString& slug);
     Q_INVOKABLE void undo();
+    // What has just changed is in the rows at once, and not a moment later with what follows it.
+    Q_INVOKABLE void catchUp();
     // Every completed series leaves the list; the files stay.
     Q_INVOKABLE void clearCompleted();
     // The series' completed episodes whose files are gone go in line again.

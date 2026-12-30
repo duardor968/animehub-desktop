@@ -195,6 +195,13 @@ DownloadSeriesRow LaterView::rowOf(const QList<Task>& tasks) {
     return row;
 }
 
+void LaterView::catchUp() {
+    if (rebuild_timer_.isActive()) {
+        rebuild_timer_.stop();
+        rebuild();
+    }
+}
+
 void LaterView::rebuild() {
     const auto all = tasks();
     QList<QList<Task>> groups;

@@ -84,6 +84,8 @@ public:
     void lookAgain(const QStringList& slugs);
     void remove(const QStringList& slugs);
     Q_INVOKABLE void removeEpisode(qint64 id);
+    // What has just changed is in its rows at once, and not a moment later with what follows it.
+    Q_INVOKABLE void catchUp();
     // What that hour would do, set at `now` (ms since the epoch): "Hoy a las 23:00", "Pasan a la
     // cola mañana a las 02:00".
     [[nodiscard]] Q_INVOKABLE QString chosenText(int minute, qint64 now) const;

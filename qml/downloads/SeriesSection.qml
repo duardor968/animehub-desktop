@@ -79,7 +79,8 @@ Column {
     visible: series.count > 0 || tall > -gap
     height: tall
     spacing: 2
-    property real tall: series.count > 0 ? implicitHeight : -gap
+    readonly property real due: series.count > 0 ? implicitHeight : -gap
+    property real tall: due
     Behavior on tall {
         enabled: root.shifting
         NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic }
@@ -181,10 +182,22 @@ Column {
         PauseAnimation { duration: Tokens.medium }
         NumberAnimation { target: heading; property: "opacity"; to: 1; duration: Tokens.fast }
     }
+    // Every row and what is under them where they go from: before a frame, that is not so yet.
+    function layOut() {
+        list.forceLayout()
+        root.forceLayout()
+    }
+    // It ends by what moves and not by the time: a frame that comes late starts it late.
     Timer {
         id: shifted
         interval: 280 // over Tokens.medium, and time for a frame where nothing moves
-        onTriggered: root.shifting = false
+        onTriggered: {
+            root.layOut()
+            if (root.tall !== root.due || root.slide.running || root.fadeIn.running || arrival.running)
+                restart()
+            else
+                root.shifting = false
+        }
     }
     function shift() {
         shifting = true

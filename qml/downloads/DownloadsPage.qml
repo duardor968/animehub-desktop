@@ -307,7 +307,7 @@ Item {
         scroll.contentY = Math.max(0, scroll.contentY + moved)
     }
     function pickAnchor() {
-        if (released.running)
+        if (released.running || scroll.settling || returned !== null)
             return
         const at = scroll.contentY + (pointed ? over.point.position.y : Tokens.topBarHeight)
         hold(scroll.contentY > 0 && at >= sections.y + leadFold.y + leadFold.height ? rowAt(at) : null)
@@ -349,21 +349,33 @@ Item {
     }
     Timer {
         id: released
-        interval: 280 // also without motion: the rows lie where they go a frame later
-        onTriggered: {
-            page.showReturned()
-            page.pickAnchor()
-        }
+        interval: 280
+        onTriggered: page.rest()
+    }
+    // Nothing moves any more: with each thing where it goes, which is not so before a frame.
+    function rest() {
+        layOut()
+        showReturned()
+        pickAnchor()
+    }
+    function layOut() {
+        parts.forEach(section => section.layOut())
+        sections.forceLayout()
     }
 
     // What is taken back comes where it was, and in view: if none of it is, the page goes there as its
     // room is made.
     property var returned: null
     property bool chasing: false
-    function awaitReturn() {
+    function takeBack(undo) {
         returned = []
         chasing = false
         release()
+        undo()
+        downloads.catchUp()
+        later.catchUp()
+        if (returned.length === 0)
+            returned = null
     }
     function came(row) {
         if (returned === null)
@@ -375,18 +387,12 @@ Item {
         if (returned === null)
             return
         const rows = returned.filter(row => row !== null)
-        if (rows.some(row => row.y === 0 && row.index > 0))
-            return // they have no place yet
-        if (rows.length === 0) {
-            if (!released.running)
-                returned = null
-            return
-        }
+        layOut()
         const ends = rows.map(row => ({ top: topOf(row), bottom: topOf(row) + row.headHeight }))
         const top = scroll.contentY + Tokens.topBarHeight + 16
         const bottom = scroll.contentY + scroll.height - scroll.pinnedBottom - 16
         chasing = chasing || !ends.some(end => end.top >= top && end.bottom <= bottom)
-        if (!chasing) {
+        if (!chasing || rows.length === 0) {
             returned = null
             return
         }
@@ -396,7 +402,7 @@ Item {
         const to = Math.max(0, scroll.contentY + move)
         const most = Math.max(0, scroll.contentHeight - scroll.height)
         scroll.contentY = Math.min(most, to)
-        if (to <= most && !released.running)
+        if (!released.running && !scroll.settling)
             returned = null
     }
     HoverHandler {
@@ -449,6 +455,7 @@ Item {
         // What it covers.
         readonly property real pinnedBottom: page.selecting ? 60 : 0
         readonly property bool settling: page.parts.some(section => section.shifting)
+        onSettlingChanged: if (!settling) page.rest()
 
         Column {
             id: sections

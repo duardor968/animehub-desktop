@@ -2548,6 +2548,12 @@ void DownloadsView::reorderNow() {
     rebuild();
 }
 
+void DownloadsView::catchUp() {
+    if (rebuild_timer_.isActive()) {
+        reorderNow();
+    }
+}
+
 void DownloadsView::move(const QString& slug, Move where) {
     auto order = line_order_;
     const auto from = order.indexOf(slug);
