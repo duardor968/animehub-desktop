@@ -41,6 +41,16 @@ Item {
         retry.stop()
         image.retries = 0
     }
+    // One that is there as the page comes is part of it; only one that was waited for dissolves in.
+    onReadyChanged: {
+        const waited = image.asked > 0 && Date.now() - image.asked > 60
+        image.asked = 0
+        dissolve.stop()
+        if (ready && waited)
+            dissolve.start()
+        else
+            picture.shown = ready ? 1 : 0
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -56,6 +66,8 @@ Item {
         id: image
 
         property int retries: 0
+        // When it began to load, or 0.
+        property real asked: 0
         readonly property bool shaded: GraphicsInfo.api !== GraphicsInfo.Software
 
         anchors.fill: parent
@@ -71,7 +83,12 @@ Item {
                               root.bucket(Math.ceil(root.decoded.height * Screen.devicePixelRatio)))
                     : Qt.size(64, 64)
         // A passing server error does not leave the tile empty for the whole session.
-        onStatusChanged: if (status === Image.Error && retries < 3) retry.start()
+        onStatusChanged: {
+            if (status === Image.Loading)
+                asked = Date.now()
+            else if (status === Image.Error && retries < 3)
+                retry.start()
+        }
     }
 
     ShaderEffect {
@@ -91,7 +108,7 @@ Item {
         readonly property size size: Qt.size(width, height)
         readonly property vector4d radii: root.covered > 0 ? Qt.vector4d(0, root.radii.y, root.radii.z, 0) : root.radii
         readonly property color edge: root.edge
-        property real shown: root.ready ? 1 : 0
+        property real shown: 0
         readonly property real strength: root.strength
         readonly property real fold: root.fold
         readonly property real bend: root.corner?.bend ?? 0
@@ -108,7 +125,7 @@ Item {
         height: root.height
         visible: image.shaded && (shown > 0 || fold > 0)
         fragmentShader: "qrc:/qt/qml/AnimeHub/qml/components/shaders/picture.frag.qsb"
-        Behavior on shown { NumberAnimation { duration: Tokens.fast } }
+        NumberAnimation { id: dissolve; target: picture; property: "shown"; from: 0; to: 1; duration: Tokens.fast }
     }
 
     Timer {
