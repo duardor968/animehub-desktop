@@ -50,8 +50,8 @@ Column {
 
     spacing: 28
     // Figures that come or go with the page on view make their room, or give it back, little by little:
-    // what is under them glides. What the page opens with, or a window of another width asks for, is
-    // there at once.
+    // what is under them glides. What the page opens or comes back with, or a window of another width
+    // asks for, is there at once.
     height: implicitHeight
     clip: gliding.running
     Behavior on height {
@@ -59,6 +59,7 @@ Column {
         NumberAnimation { id: gliding; duration: Tokens.medium; easing.type: Easing.OutCubic }
     }
     onWidthChanged: opening.restart()
+    onVisibleChanged: opening.restart()
     readonly property string opened: view.slug + (pending ? "" : " here")
     onOpenedChanged: opening.restart()
     Timer {

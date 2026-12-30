@@ -1379,6 +1379,12 @@ def anime_back(app):
     app.hover("Catálogo", role="PageTab")
     back("Inicio", {"label": "Catálogo", "role": "PageTab"})
 
+    app.js(f"window.openAnime('{slugify('Shiroi Kiro')}')")  # the last one on view: as it was left
+    app.send("step", ms=16)
+    app.send("step", ms=16)
+    seen = app.js("[head.tools.height, head.tools.implicitHeight, head.tools.lineHeight]", **rows_of("Episodios"))
+    expect(seen[0] == seen[1] >= seen[2], f"the figures whole at once, not {seen}")
+
     app.anime("Hoshikuzu Ferry: Segunda travesía")
     show_episode(app, 13)
     app.key("Down")
