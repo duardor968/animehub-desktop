@@ -541,6 +541,8 @@ ApplicationWindow {
     // From its notice, which is always of the last one.
     function takeBack(model) {
         lastChange = null
+        if ([app.downloads, app.downloads.requests, app.later.requests].includes(model))
+            downloadsPage?.awaitReturn()
         model.undo()
     }
     // The notice of a change that is no longer the last one.

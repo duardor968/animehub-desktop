@@ -109,7 +109,7 @@ Item {
         acceptedButtons: Qt.RightButton
         onTapped: root.menuRequested(root.row, null)
     }
-    Keys.onMenuPressed: menuRequested(row, more)
+    Keys.onMenuPressed: menuRequested(row, more.visible ? more : episodes)
 
     // Another series comes under the same buttons: for a moment, a second press was for the one before.
     readonly property string slug: downloads.headerSlug
@@ -164,10 +164,16 @@ Item {
             corner: mark
 
             // As its title; that one takes the keyboard.
-            HoverHandler { cursorShape: Qt.PointingHandCursor }
-            TapHandler { onTapped: root.animeRequested() }
-
-            Choosing {}
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: mouse => {
+                    if (root.selecting || mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))
+                        root.choose(mouse.modifiers & Qt.ShiftModifier)
+                    else
+                        root.animeRequested()
+                }
+            }
             SelectionMark {
                 id: mark
                 size: 42
@@ -209,7 +215,8 @@ Item {
                 ToolTip.delay: Tokens.tooltipDelay
                 ToolTip.timeout: Tokens.tooltipTimeout
                 ToolTip.text: root.title
-                onClicked: root.animeRequested()
+                onClicked: root.selecting ? root.selection.choose(DownloadsSelection.Line, root.downloads.headerSlug)
+                                          : root.animeRequested()
 
                 Choosing {}
             }
@@ -278,7 +285,8 @@ Item {
                 height: actions.y + actions.height
 
                 // What pauses it or moves it on goes first, as wide whichever it is, and what comes and
-                // goes, last: the rest stays in its place.
+                // goes, last: the rest stays in its place. While choosing, it is the other bar that
+                // acts: here only its episodes stay.
                 Bar {
                     id: actions
                     y: 6
@@ -293,11 +301,12 @@ Item {
                     FontMetrics { id: letters; font: episodes.font }
 
                     Problem {
-                        problem: transport.wanted ? "" : root.problemAction
+                        problem: root.selecting || transport.wanted ? "" : root.problemAction
                         margin: actions.marginOf(text)
                     }
                     TransportButton {
                         id: transport
+                        wanted: !root.selecting && (pauses || resumes)
                         deaf: arriving.running
                         place: actions.place
                         downloads: root.downloads
@@ -307,7 +316,7 @@ Item {
                         resumes: !pauses && (root.row?.canResume ?? false)
                     }
                     Button {
-                        wanted: (root.row?.hasForceable ?? false) && !root.canPause && root.problemAction === ""
+                        wanted: !root.selecting && (root.row?.hasForceable ?? false) && !root.canPause && root.problemAction === ""
                                 && !(root.row?.canResume ?? false)
                         margin: actions.marginOf(text)
                         text: "Forzar descarga"
@@ -332,6 +341,7 @@ Item {
                     }
                     ToolButton {
                         id: more
+                        wanted: !root.selecting
                         display: AbstractButton.IconOnly
                         text: "Más opciones"
                         icon.source: Theme.source(Theme.icon.more)

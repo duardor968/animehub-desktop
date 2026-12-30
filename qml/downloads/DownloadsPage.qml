@@ -56,8 +56,9 @@ Item {
             return
         }
         const what = count === 1 ? "Cancelar 1 episodio" : "Cancelar " + Theme.count(count) + " episodios"
+        const asked = downloads.unfinishedOf(slug)
         confirm.ask("¿" + what + " de " + name + "?", consequence, what, "Seguir descargando",
-                    () => page.downloads.cancelSeries(slug), true)
+                    () => page.downloads.cancelEpisodes(asked), true)
     }
     function askCancelEpisode(taskId, label, name, partial) {
         if (!partial) {
@@ -73,8 +74,9 @@ Item {
             downloads.forgetSeries(slug)
             return
         }
+        const asked = downloads.finishedOf(slug)
         removeDialog.ask("¿Quitar " + name + " de Descargas?", diskText + " en disco.",
-                         bin => bin ? downloads.trashSeries(slug) : downloads.forgetSeries(slug))
+                         bin => bin ? downloads.trashEpisodes(asked) : downloads.forgetEpisodes(asked))
     }
 
     // ---- Choosing several series, for one action on all of them
@@ -101,17 +103,25 @@ Item {
         else
             parts.some(section => section.part === part && section.focusSeries(slug, reason))
     }
-    // All of the section with the keyboard or, without it there, of the one that is being chosen
-    // from or the first one with something.
+    // All of where the keyboard is or, without it there, of where one is choosing or of the first
+    // one with something. It goes to one of them, for Esc to let go of all.
     function chooseAll() {
+        const from = focused
         const open = parts.filter(section => section.open)
-        const within = open.find(section => holds(focused, section))
-        const leads = led && (within === undefined ? holds(focused, lead) || holds(focused, leadFold) || !selecting : false)
-        picks.chooseAll(within !== undefined ? within.part : leads ? DownloadsSelection.Line
-                            : selecting ? picks.section : open[0]?.part ?? DownloadsSelection.None)
-        // For Esc to let go of them.
-        if (!holds(focused, page))
-            page.forceActiveFocus(InputModality.reason)
+        const within = open.find(section => holds(from, section))
+        const leads = led && within === undefined && (holds(from, lead) || holds(from, leadFold) || !selecting)
+        const section = within ?? (leads || selecting ? null : open[0])
+        const index = within?.indexHolding(from) ?? 0
+        picks.chooseAll(section?.series ?? (leads ? downloads.current : null))
+        if (holds(from, page) && from.enabled)
+            return
+        const reason = InputModality.reason
+        if (section !== null)
+            section.focusRow(index, reason)
+        else if (leads)
+            lead.focusTitle(reason)
+        else
+            focusNear(seatPart ?? queueSection, seatIndex, reason)
     }
     Keys.onEscapePressed: event => {
         event.accepted = selecting
@@ -124,6 +134,7 @@ Item {
     }
     Shortcut {
         enabled: page.visible && (page.led || page.parts.some(section => section.open))
+                 && (!page.ApplicationWindow.window || page.ApplicationWindow.window.modalLayers === 0)
         sequences: [StandardKey.SelectAll]
         onActivated: page.chooseAll()
     }
@@ -146,12 +157,10 @@ Item {
         const reason = InputModality.reason
         if (seat !== null && seat.visible && seat.enabled)
             seat.forceActiveFocus(reason)
-        else if (seatPart?.open)
-            seatPart.focusRow(seatIndex, reason)
-        else if (led)
+        else if (seatPart === null && led)
             lead.focusTitle(reason)
         else
-            header.focusFirst(reason)
+            focusNear(seatPart ?? activeSection, seatIndex, reason)
     }
 
     // ↑ and ↓ go from a section to the next one open.
@@ -167,11 +176,24 @@ Item {
     // The keyboard follows a series to its new section, or stays where it was.
     function refocus(section, slug, index) {
         const reason = InputModality.reason
-        for (const part of parts) {
-            if (part.focusSeries(slug, reason))
-                return
-        }
-        if (!section.focusRow(index, reason))
+        if (!parts.some(part => part.focusSeries(slug, reason)))
+            focusNear(section, index, reason)
+    }
+    // The row there or, without any left, the nearest one: that of what takes the place of the
+    // section, then the one before it, then what is on top. The page's own buttons, which act on all
+    // of the queue, only when there is nothing else.
+    function focusNear(section, index, reason) {
+        if (section.focusRow(index, reason))
+            return
+        const at = lists.indexOf(section.repeater)
+        const after = lists.slice(at + 1).find(rows => rows.count > 0)
+        const rows = after ?? lists.slice(0, at).reverse().find(rows => rows.count > 0)
+        const row = rows?.itemAt(after ? 0 : rows.count - 1) ?? null
+        if (row !== null)
+            row instanceof SeriesRow ? row.focusHead(reason) : (row as PendingRow).focusRow(reason)
+        else if (led)
+            lead.focusTitle(reason)
+        else
             header.focusFirst(reason)
     }
 
@@ -292,18 +314,67 @@ Item {
         hold(null)
         released.restart()
     }
+    // Chosen, it goes by hand: the page stays, and what is under it comes up.
+    function taken(row) { return (row as SeriesRow)?.chosen === true }
     function anchorGone(rows, row, index) {
         if (row !== anchor)
             return
-        if (pointed)
+        if (pointed || taken(row))
             release()
         else
             hold(rows.itemAt(index))
     }
     Timer {
         id: released
-        interval: Tokens.medium + 60
-        onTriggered: page.pickAnchor()
+        interval: 280 // also without motion: the rows lie where they go a frame later
+        onTriggered: {
+            page.showReturned()
+            page.pickAnchor()
+        }
+    }
+
+    // What is taken back comes where it was, and in view: if none of it is, the page goes there as its
+    // room is made.
+    property var returned: null
+    property bool chasing: false
+    function awaitReturn() {
+        returned = []
+        chasing = false
+        release()
+    }
+    function came(row) {
+        if (returned === null)
+            return
+        returned.push(row)
+        released.restart()
+    }
+    function showReturned() {
+        if (returned === null)
+            return
+        const rows = returned.filter(row => row !== null)
+        if (rows.some(row => row.y === 0 && row.index > 0))
+            return // they have no place yet
+        if (rows.length === 0) {
+            if (!released.running)
+                returned = null
+            return
+        }
+        const ends = rows.map(row => ({ top: topOf(row), bottom: topOf(row) + row.headHeight }))
+        const top = scroll.contentY + Tokens.topBarHeight + 16
+        const bottom = scroll.contentY + scroll.height - scroll.pinnedBottom - 16
+        chasing = chasing || !ends.some(end => end.top >= top && end.bottom <= bottom)
+        if (!chasing) {
+            returned = null
+            return
+        }
+        const first = Math.min(...ends.map(end => end.top))
+        const last = Math.max(...ends.map(end => end.bottom))
+        const move = first < top ? first - top : Math.max(0, Math.min(first - top, last - bottom))
+        const to = Math.max(0, scroll.contentY + move)
+        const most = Math.max(0, scroll.contentHeight - scroll.height)
+        scroll.contentY = Math.min(most, to)
+        if (to <= most && !released.running)
+            returned = null
     }
     HoverHandler {
         id: over
@@ -347,10 +418,14 @@ Item {
         function makeRoom() {
             room = page.selecting ? 44 : Math.max(0, Math.min(room, contentY + height - whole))
         }
-        onWholeChanged: Qt.callLater(makeRoom)
+        onWholeChanged: {
+            Qt.callLater(makeRoom)
+            Qt.callLater(page.showReturned)
+        }
         onHeightChanged: Qt.callLater(makeRoom)
         // What it covers.
         readonly property real pinnedBottom: page.selecting ? 60 : 0
+        readonly property bool settling: page.parts.some(section => section.shifting)
 
         Column {
             id: sections
@@ -405,6 +480,7 @@ Item {
                         slug: page.downloads.headerSlug
                         compact: page.compact
                         narrow: width < 900
+                        selecting: page.selecting
                         viewTop: sections.viewTop - leadFold.y
                         viewHeight: scroll.height
                         onMenuRequested: (episode, anchor) => {
@@ -422,6 +498,7 @@ Item {
                 width: sections.width
                 view: scroll
                 viewTop: sections.viewTop - y
+                gap: sections.spacing
                 downloads: page.downloads
                 selection: picks
                 compact: page.compact
@@ -449,9 +526,15 @@ Item {
                 }
                 onStepped: way => page.step(section, way)
                 onReordered: page.release()
+                onRowCame: row => page.came(row)
                 onRowGone: (row, index) => page.anchorGone(section.repeater, row, index)
-                steady: row => page.anchor !== null && row !== null && !(row === page.anchor && page.pointed)
-                               && page.topOf(row) <= page.anchorTop
+                steady: (first, last, left) => {
+                    const row = section.rowAt(first)
+                    const at = section.indexHolding(page.anchor)
+                    // What is held goes itself, and there is nothing after it to hold.
+                    const lost = at >= first && at <= last && (page.pointed || !left || page.taken(page.anchor))
+                    return page.anchor !== null && row !== null && !lost && page.topOf(row) <= page.anchorTop
+                }
                 onFocusLeft: (slug, index) => Qt.callLater(page.refocus, section, slug, index)
             }
 

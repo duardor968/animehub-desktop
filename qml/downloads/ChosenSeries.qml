@@ -14,7 +14,7 @@ ChosenBar {
     text: selection.text
     everything: selection.everything
     onCleared: selection.clear()
-    onEverythingChosen: selection.chooseAll(selection.section)
+    onEverythingChosen: selection.chooseAll()
     yields: [removal, pause, first]
     overflow: more
 
@@ -65,7 +65,7 @@ ChosenBar {
     ActionMenu {
         id: menu
 
-        entries: [allEntry, retryEntry, firstEntry, lastEntry, laterEntry, pauseEntry, removalLine, removeEntry]
+        entries: [allEntry, nowEntry, retryEntry, forceEntry, firstEntry, lastEntry, laterEntry, pauseEntry, removalLine, removeEntry]
 
         MenuEntry {
             id: allEntry
@@ -74,10 +74,22 @@ ChosenBar {
             onTriggered: root.everythingChosen()
         }
         MenuEntry {
+            id: nowEntry
+            wanted: root.inLine && root.selection.canRetryNow
+            text: "Reintentar ahora"
+            onTriggered: root.selection.retryNow()
+        }
+        MenuEntry {
             id: retryEntry
             wanted: root.inLine && text !== ""
             text: root.selection.retryText
             onTriggered: root.selection.retry()
+        }
+        MenuEntry {
+            id: forceEntry
+            wanted: root.inLine && root.selection.canForce
+            text: "Forzar descarga"
+            onTriggered: root.selection.force()
         }
         MenuEntry {
             id: firstEntry

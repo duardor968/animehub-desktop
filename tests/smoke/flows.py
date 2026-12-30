@@ -1112,6 +1112,23 @@ def downloads_select(app):
     expect(not app.sees(like="Episodio 12", role="ListItem"), "and does not unfold")
     app.click(**row(SECOND))
     expect(picked(app) == {THIRD}, "and lets go")
+
+    # Its arrow unfolds as ever, and only the bar acts: not the buttons of each, on top either.
+    arrow = {"id": "SeriesRow.unfold", "in_": {"type": "SeriesRow", "nth": 1}}
+    app.click(**arrow)
+    app.until("it unfolds", lambda: app.sees(like="Episodio 12", role="ListItem"))
+    expect(picked(app) == {THIRD}, "the same one chosen")
+    for button in (f"Más opciones de {THIRD}", "Pausar, Episodio 12"):
+        expect(not any(one["enabled"] for one in app.find(button)), f"«{button}» out of the way")
+    expect(app.js("opacity", id="EpisodeLine.actions", nth=0) == 0, "and out of sight")
+    expect([app.sees(f"{what} {FIRST}") for what in ("Pausar,", "Más opciones de", "Ver episodios de")]
+           == [False, False, True], "on top, only its episodes")  # fmt: skip
+    app.click(**arrow)
+    app.until("and folds", lambda: not app.sees(like="Episodio 12", role="ListItem"))
+    app.press(type="Picture", in_={"type": "LeadSeries"})
+    expect(picked(app) == {FIRST, THIRD}, "the cover on top is chosen as any row")
+    app.press(type="Picture", in_={"type": "LeadSeries"})
+    expect(picked(app) == {THIRD}, "and let go of")
     app.click("Salir de la selección (Esc)")
     app.until("the bar goes", lambda: not app.sees(**PICKED))
     app.until("nothing moved with it either", lambda: tops() == before)
@@ -1121,6 +1138,11 @@ def downloads_select(app):
     app.click(f"Seleccionar {FIRST}", held="Shift")
     expect(picked(app) == {FIRST, SECOND, THIRD} and app.sees("3 animes", in_=PICKED), "the span of the three")
     expect(not app.sees("Seleccionar todo", in_=PICKED), "nothing more to choose")
+    app.key("Esc")
+    app.press(type="Picture", held="Ctrl", in_={"type": "LeadSeries"})
+    expect(picked(app) == {FIRST}, "with Ctrl from the start")
+    app.click("Seleccionar todo", in_=PICKED)
+    expect(picked(app) == {FIRST, SECOND, THIRD}, "from the one on top, with those that follow it")
     app.click("Pausar", role="Button", in_=PICKED)
     app.until("the three pause", lambda: all(
         set(states(app, title).values()) == {"paused"} for title in (FIRST, SECOND, THIRD)))  # fmt: skip
@@ -1174,7 +1196,7 @@ def downloads_select(app):
     app.choose("Cancelar 24 episodios")
     app.until("the three go", lambda: not any(states(app, title) for title in (FIRST, SECOND, THIRD)))
     app.until("and the bar", lambda: not app.sees(**PICKED))
-    expect(told(app) == "24 descargas quitadas", f"said once, not {told(app)}")
+    expect(told(app) == "3 animes quitados", f"said once, not {told(app)}")
     app.key("Ctrl+z")
     app.until("Ctrl+Z brings the three back", lambda: [
         len(states(app, title)) for title in (FIRST, SECOND, THIRD)] == [8, 4, 12])  # fmt: skip
@@ -1237,6 +1259,169 @@ def downloads_select_low(app):
     expect(last() == before, f"nothing moves as it comes, from {before} to {last()}")
 
 
+@flow("downloads-select-force", transfers=True, prepare=slow_downloads,
+      settings={"downloads/concurrent": "1"})  # fmt: skip
+def downloads_select_force(app):
+    """With the queue in pause, the chosen ones start all the same."""
+    queue_three(app)
+    app.click("Pausar cola")
+    app.until("it pauses", lambda: app.sees("Reanudar cola"))
+    app.click(**row(SECOND), held="Ctrl")
+    app.click(**row(THIRD))
+    app.click("Más opciones", in_=PICKED)
+    expect(not app.sees("Reintentar ahora", role="MenuItem"), "nothing waits to try again")
+    app.choose("Forzar descarga")
+    app.until("the two of them, whole", lambda: all(
+        app.sees(like=f"{number} forzadas") for number in (4, 12)))  # fmt: skip
+    app.until("and they transfer", lambda: "downloading" in states(app, SECOND).values())
+    expect(set(states(app, FIRST).values()) <= {"queued", "paused"}, "not the other one")
+    app.click("Más opciones", in_=PICKED)
+    expect(not app.sees("Forzar descarga", role="MenuItem"), "nor again")
+
+
+# What the sections of Descargas show, from above: [title, top, height].
+SHOWN = """JSON.stringify([0, 1, 2, 3].map(at => parts[at]).filter(part => part.visible).reduce((all, part) =>
+    all.concat([part.children[0]], Array.from({ length: part.repeater.count }, (_, row) => part.repeater.itemAt(row))), [])
+    .filter(one => one?.visible && one.opacity > 0).map(one => [one.title, topOf(one), one.headHeight ?? one.height]))"""
+
+
+def long_queue(run, profile):
+    """A queue in pause of nine series with something of each downloaded, what was left for later and
+    ten finished ones."""
+    leave_for_later(run, profile)
+    with sqlite3.connect(profile / "library.sqlite3") as db:
+        kept = {title for title, in db.execute("SELECT DISTINCT anime_title FROM download")}
+        titles = [title for title in run.library.by_title if title not in kept][:19]
+        for order, title in enumerate(titles, 1):
+            for number in (1, 2):
+                done = order > 9
+                db.execute(
+                    "INSERT INTO download (slug, number, anime_title, state, target_path, bytes_done, bytes_total,"
+                    " queue_order, created_at, updated_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, 100000000, ?, ?, ?, ?)",
+                    [slugify(title), number, title, "completed" if done else "paused",
+                     (profile / "downloads" / title / f"{number}.mp4").as_posix(),
+                     100000000 if done else 40000000 * (number == 1), order, order, order, order if done else None],
+                )  # fmt: skip
+    db.close()
+
+
+def series_in(app, section):
+    """All the series of a section of Descargas, from above."""
+    found = app.find(like="Seleccionar ", role="CheckBox", in_=series_of(section))
+    return [one["labels"][0].removeprefix("Seleccionar ") for one in found]
+
+
+@flow("downloads-select-room", transfers=True, prepare=long_queue,
+      settings={"downloads/queueRunning": "false"})  # fmt: skip
+def downloads_select_room(app):
+    """As several leave at once, and as they come back, what is under them goes with them: no series
+    is ever written over another."""
+    def moves(start, after):
+        """Every frame of it, with what comes next in the page."""
+        start()
+        way = [json.loads(frame) for frame in app.frames(SHOWN, 32, name="downloadsPage")]
+        for step, frame in enumerate(way):
+            for (one, top, height), (other, next_top, _) in itertools.pairwise(frame):
+                expect(next_top >= top + height - 1, f"{other} under {one} in frame {step}, not {next_top - top}")
+        under = [next(top for title, top, _ in frame if title == "Más tarde") for frame in way]
+        expect(under in (sorted(under), sorted(under, reverse=True)), f"one way, not {under}")
+        expect(len(set(under)) >= 8 or app.theme == "contrast", f"it goes there, not {under}")
+        app.settle()
+        expect(app.js("contentY", **DOWNLOADS) == at, "the page stays")
+        now = series_in(app, "A continuación")
+        expect(now == after, f"{after} at the end, not {now}")
+
+    def press(label):
+        x, y, width, height = app.find(label, role="Button")[0]["box"]
+        app.step(at=[x + width / 2, y + height / 2])
+        app.step(button="down", ms=1)
+        return lambda: app.step(button="up", ms=1)
+
+    app.page("Descargas")
+    whole = series_in(app, "A continuación")
+    expect(len(whole) == 8, f"eight in line, not {whole}")
+    for chosen in (whole[1:3], whole[::2] + whole[5:6], whole):
+        app.click(**row(chosen[0]), held="Ctrl")
+        for title in chosen[1:]:
+            app.click(f"Seleccionar {title}")
+        app.js(f"contentY = {app.js('topOf(parts[1])', name='downloadsPage')} - 100", **DOWNLOADS)
+        app.settle()
+        at = app.js("contentY", **DOWNLOADS)
+        app.key("Delete")
+        asked = next(one["labels"][0] for one in app.find(like="Cancelar ", role="Button"))
+        moves(press(asked), [title for title in whole if title not in chosen])
+        moves(lambda: app.send("key", text="Ctrl+z", quick=True), whole)
+
+
+@flow("downloads-select-empty", transfers=True, prepare=long_queue,
+      settings={"downloads/queueRunning": "false"})  # fmt: skip
+def downloads_select_empty(app):
+    """A whole section taken out by keyboard: the page stays, the keyboard goes to what is next to it
+    and not to what acts on all of the queue, and «Deshacer» brings it back in view."""
+    def on():
+        return next(iter((app.focus() or {}).get("labels", [])), "")
+
+    def at():
+        return app.js("contentY", **DOWNLOADS)
+
+    def in_view(title, section):
+        x, top, width, height = app.find(**row(title, section))[0]["box"]
+        return 60 <= top and top + height <= app.js("height", **DOWNLOADS)
+
+    def lands(title, section):
+        app.until(f"the keyboard on {title}", lambda: on().startswith(f"{title},"))
+        expect(in_view(title, section), f"{title} in view")
+
+    app.page("Descargas")
+    later, done = series_in(app, "Más tarde"), series_in(app, "Completadas")
+    app.js(f"contentY = {app.js('topOf(parts[2])', name='downloadsPage')} - 200", **DOWNLOADS)
+    app.settle()
+    before = at()
+    app.click(**row(later[0], "Más tarde"), held="Ctrl")
+    app.key("Ctrl+A")
+    app.key("Delete")
+    app.until("all of it goes", lambda: not series_in(app, "Más tarde"))
+    lands(done[0], "Completadas")
+    expect(at() == before, f"the page where it was, at {before} and not at {at()}")
+    app.key("Ctrl+z")
+    app.until("it comes back", lambda: series_in(app, "Más tarde") == later)
+    expect(in_view(later[0], "Más tarde") and at() == before, f"where it was, not at {at()}")
+
+    # The last one of the page, with nothing after it: what is before it.
+    app.click(**row(done[0], "Completadas"), held="Ctrl")
+    app.key("Ctrl+A")
+    app.key("Delete", "Return")  # one has a video on the disk: out of the list
+    app.until("the finished ones go", lambda: not series_in(app, "Completadas"))
+    lands(later[-1], "Más tarde")
+    app.key("Ctrl+z")
+    app.until("back too", lambda: series_in(app, "Completadas") == done)
+    app.until("in view", lambda: in_view(done[0], "Completadas") and in_view(done[1], "Completadas"))
+
+    # The only one left, by its menu; and from the bar.
+    app.click(**row(done[0], "Completadas"), held="Ctrl")
+    for title in done[1:-1]:
+        app.click(f"Seleccionar {title}")
+    app.key("Delete", "Return")
+    app.until("one is left", lambda: series_in(app, "Completadas") == done[-1:])
+    lands(done[-1], "Completadas")
+    app.key("Menu")
+    for _ in range(12):
+        if on() == "Quitar de la lista":
+            break
+        app.key("Down")
+    app.key("Return")
+    app.until("it goes", lambda: not series_in(app, "Completadas"))
+    lands(later[-1], "Más tarde")
+    app.key("Space", "Ctrl+A")
+    for _ in range(60):
+        if on() == "Quitar de Más tarde":
+            break
+        app.key("Tab")
+    app.key("Return")
+    app.until("none for later", lambda: not series_in(app, "Más tarde"))
+    lands(series_in(app, "A continuación")[-1], "A continuación")
+
+
 @flow("downloads-select-out", transfers=True, prepare=half_downloaded,
       settings={"downloads/queueRunning": "false"})  # fmt: skip
 def downloads_select_out(app):
@@ -1250,7 +1435,16 @@ def downloads_select_out(app):
     question, consequence = "¿Cancelar 5 episodios de 3 animes?", "Se borrarán los 65 MB descargados de 2 episodios."
     app.page("Descargas")
     app.click(**row(SECOND), held="Ctrl")
+    app.key("Delete", "Ctrl+A")
+    expect(on() == "Seguir descargando", f"the question keeps the keyboard, not {on()}")
+    app.key("Esc")
+    app.until("answered", lambda: not app.sees(like="¿Cancelar"))
+    expect(picked(app) == {SECOND}, "and nothing else is chosen under it")
     app.key("Ctrl+A")
+    expect(picked(app) == {SECOND, THIRD}, "all of its section, without the one on top")
+    app.click(f"Seleccionar {FIRST}")
+    app.click(**row(SECOND))
+    app.click(**row(SECOND))
     for key in (True, False):
         if key:
             app.key("Delete")
@@ -1271,6 +1465,23 @@ def downloads_select_out(app):
     app.until("the keyboard on something of the page", lambda: app.focus()["shown"])
     app.key("Ctrl+z")
     app.until("Ctrl+Z brings them all", lambda: left() == 5)
+    app.page("Biblioteca")
+    app.page("Descargas")
+    app.key("Ctrl+A")
+    expect(picked(app) == {FIRST, SECOND, THIRD}, "from nowhere, from the top")
+    expect(on() == FIRST, f"with the keyboard on one, not {on()}")
+    app.key("Return")
+    expect(picked(app) == {SECOND, THIRD}, "where Intro chooses too, as a click there")
+    app.key("Esc", "Ctrl+,", "Ctrl+A")
+    expect(not picked(app), "nothing under Ajustes")
+    app.key("Esc")
+    app.until("Ajustes closes at once", lambda: app.js("modalLayers") == 0)
+
+    # One alone, by its own menu.
+    app.click(**row(SECOND), right=True)
+    app.choose("Cancelar 1 episodio…")
+    app.click("Cancelar 1 episodio", role="Button")
+    app.until("only that one", lambda: not states(app, SECOND) and left() == 4)
 
 
 @flow("downloads-select-keys", transfers=True, prepare=slow_downloads,
@@ -1307,12 +1518,12 @@ def downloads_select_keys(app):
     app.key("Space")
     expect(picked(app) == {SECOND}, "and one let go of")
     app.key("Ctrl+A")
-    expect(picked(app) == {FIRST, SECOND, THIRD}, "all of the section")
+    expect(picked(app) == {SECOND, THIRD}, "all of the section")
     app.key("Esc")
     app.until("Esc lets go of all", lambda: not picked(app))
     expect(on().startswith(f"{THIRD},"), f"the keyboard where it was, not on {on()}")
 
-    rises(app, PICKED, "3 animes")
+    rises(app, PICKED, "2 animes")
 
     # From the bar, back to the row it came from.
     app.key("Space")
@@ -1370,8 +1581,15 @@ def downloads_select_moves(app):
     expect(set(states(app, FIRST).values()) == {"paused"}, "and the first one as it was left")
 
     # Finished, they go with the same bar.
+    def dragged(title):
+        """How many videos go with it out of the window."""
+        return app.js("files().length", type="FileDrag", hidden=True, **{"in": {
+            "type": "SeriesRow", "in": series_of("Completadas"), "nth": line_of(app, "Completadas").index(title)}})  # fmt: skip
+
     app.click(**row(SECOND, "Completadas"), held="Ctrl")
+    expect([dragged(title) for title in (SECOND, THIRD)] == [4, 12], "each with its own while it goes alone")
     app.click(**row(THIRD, "Completadas"))
+    expect([dragged(title) for title in (SECOND, THIRD)] == [16, 16], "and with those of all the chosen ones")
     app.click("Quitar…", in_=PICKED)
     expect(app.sees("¿Quitar 2 animes de Descargas?"), "one question")
     app.click("Mover a la Papelera")
@@ -3619,8 +3837,10 @@ def rises(app, bar, said):
         app.send("key", text=keys, quick=True)
         way = app.frames(where, 24, hidden=True, **bar)
         ys = [float(step.split("|")[0]) for step in way]
-        expect(ys == sorted(ys, reverse=coming) and len(set(ys)) >= 8, f"the bar to move, not {ys}")
-        expect((ys[-1] if coming else ys[0]) <= foot - tall < (ys[0] if coming else ys[-1]), f"all of it: {ys}")
+        expect((ys[-1] <= foot - tall) == coming, f"where it goes: {ys}")
+        if app.theme != "contrast":  # with less movement it is there, or not, at once
+            expect(ys == sorted(ys, reverse=coming) and len(set(ys)) >= 8, f"the bar to move, not {ys}")
+            expect((ys[0] <= foot - tall) != coming, f"all of it: {ys}")
         expect(all(step.endswith(said) for step in way), f"saying {said}, not {way}")
 
 
@@ -3635,6 +3855,8 @@ def choose_all(app):
         expect(app.sees(like=f"{total} animes", in_=CHOSEN), f"all {total} chosen in {view}")
         app.key("Esc")
         expect(not app.sees(in_=CHOSEN), "Esc to let go of them")
+    app.key("Ctrl+,", "Ctrl+A", "Esc")
+    expect(not app.sees(in_=CHOSEN), "nothing under Ajustes")
     app.click("Buscar en la biblioteca", role="EditableText")
     app.type("yo")
     app.key("Ctrl+A")
@@ -3677,6 +3899,11 @@ def chosen(app):
     app.click(like="Garasu no Mori", in_=WORKS, right=True)
     app.choose("Seleccionar")
     expect(app.sees("1 anime", in_=CHOSEN), "one anime")
+    app.click(like="Hoshikuzu Ferry", in_=WORKS, right=True)
+    app.choose("Seleccionar")
+    app.click(like="Hoshikuzu Ferry", in_=WORKS, right=True)
+    app.choose("Quitar de la selección")
+    expect(app.sees("1 anime", in_=CHOSEN), "and let go of by the same menu")
     expect(not app.sees(like="Descargar", in_=CHOSEN), "nothing to download in one all seen")
 
 

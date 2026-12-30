@@ -730,8 +730,13 @@ def downloads_select(app, shot):
     app.key("Esc")
     app.hover("Seleccionar Origami Senki")
     shot(app, "corner", hover=True)
+    arrow = {"id": "SeriesRow.unfold", "in_": {"type": "SeriesRow", "in": {"label": "A continuación", "role": "List"}, "nth": 1}}
+    app.click(**arrow)
+    shot(app, "unfolded")
+    app.click(**arrow)
     app.key("Ctrl+A")
     app.js("contentY = 0", **DOWNLOADS)
+    app.click("Seleccionar Hibari Station")
     shot(app, "lead")
     app.scroll(DOWNLOADS)
     app.key("Delete")

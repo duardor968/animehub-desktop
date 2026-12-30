@@ -4,7 +4,8 @@ import AnimeHub
 import AnimeHub.Controls
 
 // A part of Descargas under its heading, which folds it: its series, one under another. In
-// "A continuación" they are dragged up and down, and the page follows at its edges.
+// "A continuación" they are dragged up and down, and the page follows at its edges. As series come
+// and go it makes or takes its room at the pace of its rows: what is under it goes with them.
 Column {
     id: root
 
@@ -14,6 +15,8 @@ Column {
     // The page's scroll, and how far down this section its view starts.
     required property Flickable view
     property real viewTop: 0
+    // Between it and the next one: without series it takes that room back too.
+    required property real gap
     property string title
     property bool folded: false
     property bool finished: false
@@ -39,10 +42,12 @@ Column {
     // The row with the keyboard is not here any more.
     signal focusLeft(string slug, int index)
     signal rowGone(Item row, int index)
+    signal rowCame(Item row)
     signal reordered()
 
-    // Whether the page keeps in place what is under a row that comes or goes: nothing glides then.
-    property var steady: row => false
+    // Whether the page keeps in place what is under the rows that come or go, from one to another and
+    // with some left after them: nothing glides then.
+    property var steady: (first, last, left) => false
 
     function rowAt(index) { return rows.itemAt(index) as SeriesRow }
     function focusRow(index, reason) {
@@ -62,7 +67,7 @@ Column {
     function indexHolding(item) {
         for (let up = item; up !== null && up !== root; up = up.parent) {
             if (up instanceof SeriesRow)
-                return up.index
+                return rowAt(up.index) === up ? up.index : -1
         }
         return -1
     }
@@ -71,8 +76,14 @@ Column {
     onFoldedChanged: selection.fold(series, folded)
     Component.onCompleted: selection.fold(series, folded)
 
-    visible: series.count > 0
+    visible: series.count > 0 || tall > -gap
+    height: tall
     spacing: 2
+    property real tall: series.count > 0 ? implicitHeight : -gap
+    Behavior on tall {
+        enabled: root.shifting
+        NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic }
+    }
 
     SectionHeading {
         id: heading
@@ -83,11 +94,12 @@ Column {
         details: later && (series.count > 1 || root.folded) ? [[later.summary], [later.problem, Tokens.danger]] : []
         folded: root.folded
         onToggled: root.foldToggled()
+        visible: root.series.count > 0 // another one takes its place as it goes
     }
 
     Item {
         id: fold
-        property real shown: root.open ? 1 : 0
+        property real shown: root.folded ? 0 : 1
 
         width: root.width
         height: Math.round(list.height * shown)
@@ -107,7 +119,7 @@ Column {
 
             Repeater {
                 id: rows
-                model: root.open || fold.shown > 0 ? root.series : null
+                model: fold.shown > 0 ? root.series : null
                 delegate: SeriesRow {
                     id: row
                     width: list.width
@@ -137,6 +149,7 @@ Column {
                     onDragged: offset => root.dragTo(row, offset)
                     onDropped: root.drop()
                 }
+                onItemAdded: (index, item) => root.rowCame(item)
                 onItemRemoved: (index, item) => {
                     const gone = item as SeriesRow
                     root.rowGone(gone, index)
@@ -147,22 +160,37 @@ Column {
         }
     }
 
-    // The rows glide to their new places when the list changes, not when one unfolds.
+    // The rows glide to their new places when the list changes, not when one unfolds. What is new, a
+    // row or the heading, shows once there is room for it.
     property bool shifting: false
     readonly property Transition slide: Transition {
         NumberAnimation { property: "y"; duration: Tokens.medium; easing.type: Easing.OutCubic }
+        // One that was still to show.
+        NumberAnimation { property: "opacity"; to: 1; duration: Tokens.medium }
     }
     readonly property Transition fadeIn: Transition {
-        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Tokens.medium }
+        SequentialAnimation {
+            PropertyAction { property: "opacity"; value: 0 }
+            PauseAnimation { duration: Tokens.medium }
+            NumberAnimation { property: "opacity"; to: 1; duration: Tokens.fast }
+        }
+    }
+    SequentialAnimation {
+        id: arrival
+        PropertyAction { target: heading; property: "opacity"; value: 0 }
+        PauseAnimation { duration: Tokens.medium }
+        NumberAnimation { target: heading; property: "opacity"; to: 1; duration: Tokens.fast }
     }
     Timer {
         id: shifted
-        interval: Tokens.medium + 60
+        interval: 280 // over Tokens.medium, and time for a frame where nothing moves
         onTriggered: root.shifting = false
     }
     function shift() {
         shifting = true
         shifted.restart()
+        if (series.count === 0)
+            arrival.restart()
     }
     Timer { id: arriving; interval: 600 }
     Connections {
@@ -174,8 +202,11 @@ Column {
             root.reordered()
             root.shift()
         }
-        function onRowsAboutToBeInserted(parent, first) { if (!root.steady(root.rowAt(first))) root.shift() }
-        function onRowsAboutToBeRemoved(parent, first) { if (!root.steady(root.rowAt(first))) root.shift() }
+        function onRowsAboutToBeInserted(parent, first) { if (!root.steady(first, first, true)) root.shift() }
+        function onRowsAboutToBeRemoved(parent, first, last) {
+            if (!root.steady(first, last, last + 1 < rows.count))
+                root.shift()
+        }
     }
 
     // Dragging a row: from where, to where it would go, and the room the ones between make.

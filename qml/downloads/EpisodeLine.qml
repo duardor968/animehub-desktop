@@ -41,6 +41,7 @@ FocusScope {
     property string slug
     property bool compact: false
     property bool narrow: false
+    property bool selecting: false
     // Of the bar in the table, the same in every row.
     property real barWidth: 0
     // The row of its list with the keyboard: the only one whose buttons Tab reaches.
@@ -261,6 +262,10 @@ FocusScope {
         anchors.rightMargin: -10
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
+        // As those of its series.
+        opacity: root.selecting ? 0 : 1
+        Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
+        enabled: !root.selecting
 
         Loader {
             active: root.held && root.canForce && !root.completed

@@ -5,8 +5,9 @@ import AnimeHub.Controls
 
 // A series in Descargas, transferring, in line or finished: what it does in one line, the action
 // that applies and, unfolded, its episodes. In line it is dragged by its row, and moved with Alt+↑
-// and Alt+↓; a finished one drags its videos out of the window. It is chosen by the corner of its
-// cover, with Ctrl or Mayús held or with the space bar; with something chosen, any click chooses.
+// and Alt+↓; a finished one drags its videos out of the window, with those of all the chosen ones if
+// it is one of them. It is chosen by the corner of its cover, with Ctrl or Mayús held or with the
+// space bar; with something chosen, any click chooses but the one on its arrow, which unfolds as ever.
 FocusScope {
     id: root
 
@@ -197,16 +198,6 @@ FocusScope {
                 border.width: root.dragging ? 1 : root.chosen ? Tokens.outline : 0
                 border.color: root.dragging ? Tokens.overlayEdge : Tokens.outlineOf(true)
                 Behavior on color { ColorAnimation { duration: Tokens.fast } }
-
-                // As the rows of any list of the app.
-                Rectangle {
-                    visible: root.chosen
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 3
-                    height: 18
-                    radius: 1.5
-                    color: Tokens.accent
-                }
                 FocusRing { target: headerTrigger; radiusInside: parent.radius; inset: true }
             }
             contentItem: Item {}
@@ -240,8 +231,8 @@ FocusScope {
                 }
             }
             FileDrag {
-                ready: root.finished && root.filesOnDisk > 0
-                files: () => root.downloads.files(root.slug)
+                ready: root.finished && (root.chosen || root.filesOnDisk > 0)
+                files: () => root.chosen ? root.selection.files() : root.downloads.files(root.slug)
             }
         }
 
@@ -322,7 +313,19 @@ FocusScope {
                     anchors.verticalCenter: name.verticalCenter
                     glyph: root.expanded ? Theme.icon.chevronUp : Theme.icon.chevronDown
                     size: 10
-                    color: over.hovered ? Tokens.ink : Tokens.muted
+                    color: (root.selecting ? unfold.containsMouse : over.hovered) ? Tokens.ink : Tokens.muted
+
+                    MouseArea {
+                        id: unfold
+                        anchors.fill: parent
+                        anchors.margins: -9
+                        enabled: root.selecting
+                        hoverEnabled: true
+                        onClicked: {
+                            root.focusHead(Qt.MouseFocusReason)
+                            root.toggled()
+                        }
+                    }
                 }
                 StateChip {
                     id: forced
@@ -549,6 +552,7 @@ FocusScope {
                 slug: root.slug
                 compact: root.compact
                 narrow: root.narrow
+                selecting: root.selecting
                 viewTop: root.viewTop - root.y - root.headHeight
                 viewHeight: root.viewHeight
                 onMenuRequested: (episode, anchor) => root.episodeMenuRequested(episode, anchor)

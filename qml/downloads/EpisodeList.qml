@@ -16,6 +16,8 @@ Item {
     property string slug
     property bool compact: false
     property bool narrow: false
+    // Something is chosen in Descargas: the bar acts, not the buttons of each one.
+    property bool selecting: false
     // How far down the page's view starts, from the list's top, and its height.
     property real viewTop: 0
     property real viewHeight: 0
@@ -140,6 +142,7 @@ Item {
             slug: root.slug
             compact: root.compact
             narrow: root.narrow
+            selecting: root.selecting
             barWidth: root.barWidth
             current: ListView.isCurrentItem
             onActiveFocusChanged: if (activeFocus) list.currentIndex = index

@@ -83,7 +83,11 @@ FocusScope {
         else
             library.act(slug)
     }
+    // In the menu of a work or a franchise, as it was when it opened.
+    property string selectText
     function openMenu(row, anchor) {
+        const works = row.isGroup ? row.works : [row.slug]
+        selectText = works.every(slug => picked[slug] === true) ? "Quitar de la selección" : "Seleccionar"
         if (row.isGroup)
             groupMenu.openFor({ id: row.groupId, title: row.title, works: row.works, key: row.key }, anchor)
         else
@@ -99,6 +103,7 @@ FocusScope {
     // the works, for Esc to let go of them.
     Shortcut {
         enabled: root.visible && !root.blank
+                 && (!root.ApplicationWindow.window || root.ApplicationWindow.window.modalLayers === 0)
         sequences: [StandardKey.SelectAll]
         onActivated: {
             root.chooseAll()
@@ -329,7 +334,7 @@ FocusScope {
         onOpened: slug => root.activated(slug)
 
         MenuEntry {
-            text: "Seleccionar"
+            text: root.selectText
             onTriggered: root.choose(workMenu.work.key, [workMenu.work.slug], false)
         }
     }
@@ -339,7 +344,7 @@ FocusScope {
         onOpened: id => root.franchiseActivated(id)
 
         MenuEntry {
-            text: "Seleccionar"
+            text: root.selectText
             onTriggered: root.choose(groupMenu.group.key, groupMenu.group.works, false)
         }
     }
