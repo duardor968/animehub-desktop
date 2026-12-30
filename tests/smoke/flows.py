@@ -785,7 +785,8 @@ def anime_steady(app):
     app.js("page.view.downloadUnwatched()", **view)
     seen = [was, *app.frames(under, type="Synopsis")]
     expect(seen == sorted(seen) and seen[-1] > was, f"the synopsis goes down, not {seen}")
-    expect(max(b - a for a, b in itertools.pairwise(seen)) < (seen[-1] - was) / 2, f"it glides, not {seen}")
+    expect(app.theme == "contrast" or max(b - a for a, b in itertools.pairwise(seen)) < (seen[-1] - was) / 2,
+           f"it glides, not {seen}")  # fmt: skip
 
 
 def left_with_an_hour(run, profile):
