@@ -2794,7 +2794,8 @@ def first_files(app):
     expect(len(said) >= 2, f"what joins the library, not {said}")
     app.click("Añadir 3 episodios")
     app.until("the home with them", lambda: app.js("app.library.readyCount") == 2 and app.sees(like="Para ver"))
-    expect(not app.sees(**dialog), "the question gone")
+    # The home has them while the last ones are still being joined.
+    app.until("the question gone", lambda: not app.sees(**dialog))
     expect(app.sees(hidden=True, **dialog), "closed, and not with the page it was asked from")
     expect(app.js("app.library.total") >= 2, "both in the library")
     expect(not app.sees("Tu biblioteca está vacía") and app.sees("Animes", role="ListItem"), "its list with it")
@@ -3389,6 +3390,8 @@ def corner(app):
 
     for way in ("side", "books"):
         app.js(f"app.settings.franchisePosters = '{way}'")
+        app.hover(title, in_=WORKS)  # into view, in a low window
+        app.send("away")
         app.settle()
         app.press(f"Seleccionar {title}", in_=WORKS)
         app.send("away")

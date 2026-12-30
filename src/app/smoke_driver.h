@@ -111,6 +111,9 @@ private:
             const auto request = QJsonDocument::fromJson(socket_.readLine()).object();
             QJsonObject answer;
             error_.clear();
+            // What the last request left for the next turn of the loop (Qt.callLater) comes before
+            // this one: Windows may hand over the line first.
+            QCoreApplication::sendPostedEvents();
             const auto value = run(request);
             Stage::discard();
             if (stage_.window()->isVisible())
