@@ -52,6 +52,8 @@ FocusScope {
     // In "A continuación", with others.
     property bool sortable: false
     property bool compact: false
+    // It has just come where another was: what is pressed was for that one.
+    property bool deaf: false
     property bool expanded: false
     // How far it steps aside while another row is dragged over it.
     property real displacement: 0
@@ -375,6 +377,7 @@ FocusScope {
             }
             ProblemButton {
                 flat: true
+                deaf: root.deaf
                 downloads: root.downloads
                 slug: root.slug
                 title: root.title
@@ -384,6 +387,7 @@ FocusScope {
             TransportButton {
                 id: transport
                 flat: true
+                deaf: root.deaf
                 downloads: root.downloads
                 slug: root.slug
                 title: root.title

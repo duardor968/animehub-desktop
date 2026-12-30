@@ -27,7 +27,8 @@ Item {
     // The figures, beside the words of the series or, narrow, under them.
     readonly property real figuresRoom: narrow ? 300 : 420
     // What the speed takes under the words: all of it, or only the foot of the horizon. Its place stays
-    // while there is a queue, for nothing under it to move when it stops and goes on.
+    // while there is a queue, for nothing under it to move when it stops and goes on; narrow, with its
+    // figures at rest: the horizon would go on sliding, and drawing, for the three minutes it tells of.
     readonly property bool stays: downloads.headerMode !== DownloadsView.Failed
     property real speedFoot: stays ? (narrow ? 104 : 24) : 0
     readonly property real overhang: narrow ? 0 : speedFoot
@@ -327,7 +328,7 @@ Item {
 
     SpeedFigures {
         visible: opacity > 0
-        opacity: root.moving ? 1 : 0
+        opacity: root.moving || root.narrow && root.stays ? 1 : 0
         Behavior on opacity { Presence {} }
         x: root.narrow ? 0 : root.width - width
         y: root.narrow ? subject.height + 20 : 0

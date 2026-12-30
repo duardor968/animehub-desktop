@@ -400,6 +400,25 @@ def downloads_steady(app):
     app.send("away")
     app.until("once the hand leaves, no empty place", lambda: edges("Forzar descarga")[0] > before[0])
 
+    # Of those that go on at the same time, one press pauses one too.
+    for title in (FIRST, SECOND, THIRD):
+        one = count(app, f"SELECT id FROM download WHERE number = 4 AND anime_title = '{title}'")
+        app.js(f"app.downloads.forceTask({one})")
+    app.until("the three go on", lambda: len(line_of(app, "También descargando")) == 2)
+    first, following = line_of(app, "También descargando")
+    x, y, width, height = app.find(f"Pausar, {first}")[0]["box"]
+    app.step(at=[x + width / 2, y + height / 2], ms=200)
+    app.step(button="down")
+    app.step(button="up")
+    app.wait("app.downloads.active.count === 1")
+    app.step(ms=250)  # the next one has glided to its place
+    app.step(button="down")
+    app.step(button="up")
+    time.sleep(0.5)
+    app.settle()
+    expect("paused" in states(app, first).values(), "the one pressed pauses")
+    expect("paused" not in states(app, following).values(), "and the next one goes on")
+
 
 @flow("downloads-offline", variant="offline", transfers=True)
 def downloads_offline(app):

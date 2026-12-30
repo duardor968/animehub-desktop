@@ -18,7 +18,10 @@ Button {
     property real place: Math.max(letters.advanceWidth("Pausar"), letters.advanceWidth("Reanudar"))
 
     wanted: pauses || resumes
-    margin: (flat ? 14 : 18) + Math.max(0, Math.ceil(place) - Math.ceil(letters.advanceWidth(text))) / 2
+    readonly property real spare: Math.max(0, Math.ceil(place) - Math.ceil(letters.advanceWidth(text)))
+    // In a row its text ends where those of the others do.
+    margin: flat ? 14 : 18 + spare / 2
+    leftPadding: horizontalPadding + (flat ? spare : 0)
     text: pauses ? "Pausar" : "Reanudar"
     icon.source: Theme.source(pauses ? Theme.icon.pause : Theme.icon.play)
     icon.width: 14

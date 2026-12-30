@@ -99,6 +99,7 @@ Column {
                     finished: root.finished
                     later: root.later
                     compact: root.compact
+                    deaf: arriving.running
                     sortable: root.sortable && root.series.count > 1
                     expanded: root.unfolded[slug] === true
                     displacement: root.displacement(index)
@@ -145,8 +146,12 @@ Column {
         shifting = true
         shifted.restart()
     }
+    Timer { id: arriving; interval: 600 }
     Connections {
         target: root.series
+        function onRowsRemoved() { arriving.restart() }
+        function onRowsInserted() { arriving.restart() }
+        function onRowsMoved() { arriving.restart() }
         function onRowsAboutToBeMoved() {
             root.reordered()
             root.shift()

@@ -288,7 +288,7 @@ FocusScope {
                 ? Math.max(letters.advanceWidth("Pausar"), letters.advanceWidth("Reanudar")) : 0
 
             visible: root.mainAction !== ""
-            margin: 14 + Math.max(0, Math.ceil(widest) - Math.ceil(letters.advanceWidth(text))) / 2
+            leftPadding: horizontalPadding + Math.max(0, Math.ceil(widest) - Math.ceil(letters.advanceWidth(text)))
             text: way[0]
             icon.source: Theme.source(way[1])
             onClicked: way[2]()
