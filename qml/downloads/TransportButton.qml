@@ -15,10 +15,10 @@ Button {
     // What is pressed was not meant for this series.
     property bool deaf: false
     // The widest text of those that take turns in its place.
-    property real place: Math.max(letters.advanceWidth("Pausar"), letters.advanceWidth("Reanudar"))
+    property real place: Math.ceil(Math.max(pausing.implicitWidth, resuming.implicitWidth))
 
     wanted: pauses || resumes
-    readonly property real spare: Math.max(0, Math.ceil(place) - Math.ceil(letters.advanceWidth(text)))
+    readonly property real spare: Math.max(0, place - Math.ceil((pauses ? pausing : resuming).implicitWidth))
     // In a row its text ends where those of the others do.
     margin: flat ? 14 : 18 + spare / 2
     leftPadding: horizontalPadding + (flat ? spare : 0)
@@ -36,5 +36,7 @@ Button {
             downloads.resumeSeries(slug)
     }
 
-    FontMetrics { id: letters; font: root.font }
+    component Measure: Text { visible: false; font: root.font }
+    Measure { id: pausing; text: "Pausar" }
+    Measure { id: resuming; text: "Reanudar" }
 }

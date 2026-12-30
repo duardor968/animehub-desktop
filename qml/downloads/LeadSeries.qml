@@ -91,6 +91,7 @@ Item {
     implicitHeight: subject.height + speedFoot
     Behavior on speedFoot { Presence {} }
 
+    component Measure: Text { visible: false; font: episodes.font }
     component Presence: NumberAnimation {
         duration: Tokens.medium
         easing.type: Easing.OutCubic
@@ -284,6 +285,13 @@ Item {
                 width: parent.width
                 height: actions.y + actions.height
 
+                // As the buttons write them: what the metrics of the font say is some pixels apart.
+                Measure { id: pausing; text: "Pausar" }
+                Measure { id: resuming; text: "Reanudar" }
+                Measure { id: forcing; text: "Forzar descarga" }
+                Measure { id: waiting; text: "Reintentar ahora" }
+                Measure { id: solving; text: root.row?.problemActionText ?? "" }
+
                 // What pauses it or moves it on goes first, as wide whichever it is, and what comes and
                 // goes, last: the rest stays in its place. While choosing, it is the other bar that
                 // acts: here only its episodes stay, where they were.
@@ -299,16 +307,12 @@ Item {
                     available: root.width - words.x
                     yields: [transport]
 
-                    readonly property real place: Math.max(...["Pausar", "Reanudar", "Forzar descarga", "Reintentar ahora"]
-                                                           .map(text => letters.advanceWidth(text)))
-                    function marginOf(text) {
-                        return 18 + Math.max(0, Math.ceil(place) - Math.ceil(letters.advanceWidth(text))) / 2
-                    }
-                    FontMetrics { id: letters; font: episodes.font }
+                    readonly property real place: Math.ceil(Math.max(pausing.implicitWidth, resuming.implicitWidth,
+                                                                     forcing.implicitWidth, waiting.implicitWidth))
 
                     Problem {
                         problem: root.selecting || transport.wanted ? "" : root.problemAction
-                        margin: actions.marginOf(text)
+                        margin: 18 + Math.max(0, actions.place - Math.ceil(solving.implicitWidth)) / 2
                     }
                     TransportButton {
                         id: transport
@@ -324,7 +328,7 @@ Item {
                     Button {
                         wanted: !root.selecting && (root.row?.hasForceable ?? false) && !root.canPause && root.problemAction === ""
                                 && !(root.row?.canResume ?? false)
-                        margin: actions.marginOf(text)
+                        margin: 18 + (actions.place - Math.ceil(forcing.implicitWidth)) / 2
                         text: "Forzar descarga"
                         icon.source: Theme.source(Theme.icon.force)
                         icon.width: 14
