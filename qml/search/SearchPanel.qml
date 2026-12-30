@@ -69,6 +69,12 @@ ModalDialog {
             app.library.archivedOnly = false
             shell.libraryPage.select("")
         } else if (id === "page.history" || id === "page.statistics" || id === "page.year") {
+            const period = ({ week: StatsView.Week, month: StatsView.Month, year: StatsView.Year })[text]
+            if (period !== undefined) {
+                // Its page, made for the first time, opens on the one that is saved.
+                app.settings.setValue("statistics/period", Number(period))
+                app.stats.showCurrent(period)
+            }
             shell.showPage(0)
             shell.libraryPage.openHistory(id.slice(5))
         } else if (id === "page.storage") {

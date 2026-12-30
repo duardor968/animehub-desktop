@@ -100,6 +100,8 @@ public:
         return works_;
     }
 
+    // The one of today, whichever was on view.
+    Q_INVOKABLE void showCurrent(Period period);
     Q_INVOKABLE void previous();
     Q_INVOKABLE void next();
 

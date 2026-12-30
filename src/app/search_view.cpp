@@ -369,7 +369,7 @@ QList<SearchView::Action> SearchView::actions() {
     return {
         {.id = QStringLiteral("page.library"),
          .title = QStringLiteral("Biblioteca"),
-         .words = QStringLiteral("inicio mis anime")},
+         .words = QStringLiteral("inicio mis animes")},
         {.id = QStringLiteral("page.catalog"),
          .title = QStringLiteral("Catálogo"),
          .words = QStringLiteral("explorar buscar")},
@@ -782,6 +782,27 @@ void SearchView::moveCurrent(int by) {
     }
 }
 
+// The one period of Estadísticas that is in what was asked: «esta semana», «mes».
+QString SearchView::periodIn(const Name& asked) {
+    if (score(asked, nameOf(QStringLiteral("Estadísticas"))) > 0) {
+        return {}; // «esta»
+    }
+    QString found;
+    for (const auto& [words, period] :
+         {std::pair{QStringLiteral("esta semana"), QStringLiteral("week")},
+          std::pair{QStringLiteral("este mes"), QStringLiteral("month")},
+          std::pair{QStringLiteral("este año"), QStringLiteral("year")}}) {
+        if (score(asked, nameOf(words)) == 0) {
+            continue;
+        }
+        if (!found.isEmpty()) {
+            return {}; // «este»
+        }
+        found = period;
+    }
+    return found;
+}
+
 void SearchView::activate(int row) {
     if (row < 0 || row >= rows_.size()) {
         return;
@@ -790,9 +811,10 @@ void SearchView::activate(int row) {
     if (chosen.kind == Kind::Franchise) {
         emit franchiseRequested(chosen.id.toLongLong());
     } else if (chosen.kind == Kind::Action) {
-        emit actionRequested(chosen.id, chosen.id == kSearchCatalog ? query_.simplified()
-                                        : chosen.id == kToggleQueue ? chosen.title
-                                                                    : QString());
+        emit actionRequested(chosen.id, chosen.id == kSearchCatalog       ? query_.simplified()
+                                        : chosen.id == kToggleQueue       ? chosen.title
+                                        : chosen.id == u"page.statistics" ? periodIn(nameOf(query_))
+                                                                          : QString());
     } else {
         emit workRequested(chosen.id, library_.contains(chosen.id));
     }

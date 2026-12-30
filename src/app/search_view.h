@@ -127,7 +127,8 @@ signals:
     // "favorites", "towatch", "watchlater", "ondisk", "archive"), "genre." with its slug in the
     // Catálogo, "settings." with the category of Ajustes, "queue.toggle", which carries the title
     // it was chosen by, "downloads.folder", and "catalog.search", which carries the text to search
-    // the Catálogo for.
+    // the Catálogo for. "page.statistics" carries the period it was asked for by: "week", "month",
+    // "year" or none.
     void actionRequested(const QString& id, const QString& text);
 
 private:
@@ -194,6 +195,7 @@ private:
     [[nodiscard]] static qsizetype endOf(const QList<Row>& rows, Section section);
     [[nodiscard]] QList<Row> actionRows(const Name& asked);
     [[nodiscard]] static QList<Action> actions();
+    [[nodiscard]] static QString periodIn(const Name& asked);
     // `genres_` again, if there is anything new in them.
     void readGenres();
     [[nodiscard]] Row rowOf(const library::LibraryEntry& entry, Section section) const;

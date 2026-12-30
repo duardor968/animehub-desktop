@@ -654,6 +654,18 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         QCOMPARE(stats.periodText(), QString::number(today.addYears(-3).year()));
         QCOMPARE(figure("episodes", "value"), QStringLiteral("1"));
         QVERIFY(!stats.hasPrevious());
+        // The one of today, from another of the same length and from one of another.
+        for (const auto period : {StatsView::Period::Year, StatsView::Period::Week}) {
+            stats.showCurrent(period);
+            QTRY_VERIFY(shown());
+            QCOMPARE(stats.period(), period);
+            QVERIFY(!stats.hasNext());
+        }
+        stats.setPeriod(StatsView::Period::Year);
+        for (int step = 0; step < 5; ++step) {
+            stats.previous();
+        }
+        QTRY_VERIFY(shown());
         // One that cannot be read says so, and what is on view goes on under its own name.
         // Nor is there a streak now in a year that is over.
         const auto figures = stats.figures();

@@ -574,6 +574,29 @@ private slots:
             search.activate(0);
             QCOMPARE(action.takeFirst().first().toString(), id);
         }
+        // Estadísticas on the period it was asked for by, when it is one.
+        for (const auto& [text, period] :
+             {std::pair{QStringLiteral("esta semana"), QStringLiteral("week")},
+              std::pair{QStringLiteral("este mes"), QStringLiteral("month")},
+              std::pair{QStringLiteral("este año"), QStringLiteral("year")},
+              std::pair{QStringLiteral("este a"), QStringLiteral("year")},
+              std::pair{QStringLiteral("este"), QString()},
+              std::pair{QStringLiteral("esta"), QString()},
+              std::pair{QStringLiteral("racha"), QString()},
+              std::pair{QStringLiteral("estadísticas"), QString()}}) {
+            search.setQuery(text);
+            int row = 0;
+            while (row < search.rowCount() && palette.at(row) != QStringLiteral("Estadísticas")) {
+                ++row;
+            }
+            QVERIFY2(row < search.rowCount(), qPrintable(text));
+            search.activate(row);
+            QCOMPARE(action.takeFirst(), (QVariantList{QStringLiteral("page.statistics"), period}));
+        }
+        for (const auto& text : {QStringLiteral("animes"), QStringLiteral("mis animes")}) {
+            search.setQuery(text);
+            QVERIFY(palette.titles(kPages).contains(QStringLiteral("Biblioteca")));
+        }
         palette.anilist = false; // Ajustes has no such page
         for (const auto& text : {QStringLiteral("integracion"), QStringLiteral("anilist")}) {
             search.setQuery(text);

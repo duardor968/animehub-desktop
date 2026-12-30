@@ -432,6 +432,16 @@ void StatsView::setPeriod(Period period) {
     }
 }
 
+void StatsView::showCurrent(Period period) {
+    setPeriod(period);
+    if (const auto start = startOf(now_()); start_ != start) {
+        start_ = start;
+        if (active_) {
+            refresh();
+        }
+    }
+}
+
 QDate StatsView::startOf(const QDate& day) const {
     switch (period_) {
     case Period::Week:

@@ -4880,6 +4880,7 @@ def everywhere_places(app):
     # What is typed for each, and where it ends.
     ends = {
         "biblioteca": library(),
+        "mis animes": library(),
         "catalogo": "Catálogo",
         "horario": "Horario",
         "descargas": "Descargas",
@@ -4936,7 +4937,7 @@ def everywhere_places(app):
             found = where(app)
             # A page leaves the list beside it as it was; only Biblioteca takes it out of the Archivo.
             record = text in ("historial", "estadisticas", "resumen del")
-            if place == "the list, narrowed" and (record or text == "biblioteca") or (
+            if place == "the list, narrowed" and (record or text in ("biblioteca", "mis animes")) or (
                 place == "the Archivo" and record
             ):
                 found, end = found.split(" ")[0], end.split(" ")[0]
@@ -4953,6 +4954,17 @@ def everywhere_places(app):
     app.js("app.library.archivedOnly = true")  # as its own entry of the menu does
     app.settle()
     expect(app.sees("Densetsu no Bentō", role="ListItem"), "the Archivo whole after a filter")
+
+    # Estadísticas on the period it is asked for by, today's, whichever it was left on.
+    for text, period in ("este mes", 1), ("este ano", 2), ("esta semana", 0):
+        go(text)
+        seen = app.js("[Number(app.stats.period), app.stats.hasNext, app.stats.periodText]")
+        expect(seen[:2] == [period, False], f"«{text}» on its period, not {seen}")
+        app.js("app.stats.previous()")
+        app.settle()
+        go(text)
+        again = app.js("[Number(app.stats.period), app.stats.hasNext, app.stats.periodText]")
+        expect(again == seen, f"«{text}» again on the same, not {again}")
 
     for text, section in {
         "almacenamiento": "storage", "ajustes": "general", "ajustes de reproduccion": "playback",
