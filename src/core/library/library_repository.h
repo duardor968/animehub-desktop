@@ -92,6 +92,21 @@ struct WorkChange {
     [[nodiscard]] bool moved() const;
 };
 
+// The library before works are added all at once, to tell whether something else has changed since
+// and to put it back.
+struct LibraryImage {
+    struct Place {
+        bool archived = false;
+        bool notify = true;
+        bool autoDownload = false;
+
+        bool operator==(const Place&) const = default;
+    };
+    WorkChange::Around around;
+    QHash<QString, Place> outside; // of the works not in it, where not as any other
+    QByteArray personal;           // a digest of all that is the person's, but for the files
+};
+
 // SQLite access for anime snapshots, the user's flags and per-episode state.
 class LibraryRepository {
 public:
@@ -218,21 +233,19 @@ public:
         QStringList out;  // the works that go out of the library with it: those it brought
     };
     Stored<Undone> undo(const WorkChange& change);
-    // The library now, to take out of it later what joins from here on.
-    [[nodiscard]] Stored<WorkChange::Around> around() const;
-    // The works in it now that were not (library_before.cpp, as what follows).
-    [[nodiscard]] Stored<QSet<QString>> joinedSince(const WorkChange::Around& before) const;
-    // Whether the person has done something by hand with one that was not there: put it, taken it
-    // out, followed it or not, watched it, asked for its downloads... The library cannot be left
-    // as it was without losing it. Of their files it says nothing.
-    [[nodiscard]] Stored<bool> touchedSince(const WorkChange::Around& before) const;
-    // Takes out the works that joined since, and answers which: the library is as it was, but for
-    // what the person has done with those that were there. One with something of the person's, or
-    // with a file, stays with the rest of its franchise.
-    //
-    // One that the library's own refresh has brought meanwhile, of a franchise it had before, goes
-    // too: the next refresh of that franchise brings it back.
-    Stored<QStringList> takeOut(const WorkChange::Around& before);
+    // Takes out those of `works` that the app added since `before` and nobody has done anything to,
+    // each with what it brought, and answers which. One of a franchise that stays stays with it.
+    Stored<QStringList> takeOut(const QStringList& works, const WorkChange::Around& before);
+    // What follows is read, or done, within the caller's transaction: see library_before.cpp.
+    [[nodiscard]] Stored<LibraryImage> image() const;
+    // Whether nothing of the library has changed since `image`, but that the app has added `added`
+    // and these have brought their franchise. Of the files it says nothing.
+    [[nodiscard]] Stored<bool> onlyAdded(const LibraryImage& image, const QStringList& added) const;
+    // The library is again as in `image`, when onlyAdded(); answers the works that go out.
+    Stored<QStringList> putBack(const LibraryImage& image);
+    Stored<void> storeEpisodeFile(const QString& slug, double number, const QString& path,
+                                  qint64 size, qint64 id = 0);
+    Stored<void> dropEpisodeFile(const QString& slug, double number, const QString& path);
 
     // Every report of a player, for the history: how long the episode is really played. The
     // answer: the person marked it as watched since it started, so it is not "Viendo" again.
@@ -328,15 +341,12 @@ private:
     // them and are the person's now.
     Stored<void> ungroup(qint64 franchise, const QStringList& gone,
                          const WorkChange::Around& before);
-    // Of `works`, which joined after `before`: those the person has done something to.
-    [[nodiscard]] Stored<QSet<QString>> touched(const QSet<QString>& works,
-                                                const WorkChange::Around& before) const;
-    // `gone` leave a franchise. Answers the works that only they joined to it, and leave it too.
-    Stored<QStringList> leaveFranchise(qint64 franchise, const QSet<QString>& gone,
-                                       const WorkChange::Around& before);
-    // Those among `works`, in no franchise now, that go one after another make their own, as they
-    // would have; what the person has made of them since, followed or not, does not part them.
-    Stored<void> regroup(const QStringList& works);
+    // The library now.
+    [[nodiscard]] Stored<WorkChange::Around> around() const;
+    // Those works are no longer in it, taken out by hand if they were `before`.
+    Stored<void> putOut(const QStringList& works, const WorkChange::Around& before);
+    [[nodiscard]] Stored<QByteArray> personal(const QSet<QString>& library) const;
+    [[nodiscard]] Stored<QHash<QString, LibraryImage::Place>> outside() const;
     Stored<void> leaveWatchLater(const QString& slug);
     // The one way of writing whether a work is there and followed, within the caller's transaction:
     // what `act` begins, in the library or by what makes AnimeRecord::followed() true, the change
@@ -365,8 +375,6 @@ private:
                                                const QVariantList& bindings) const;
     // Runs `work` once in the life of a library; how many rows it changed.
     Stored<int> once(const QString& name, const std::function<Stored<int>()>& work);
-    Stored<void> storeEpisodeFile(const QString& slug, double number, const QString& path,
-                                  qint64 size, qint64 id = 0);
     Stored<void> updateLegacyFile(const QString& slug, double number);
     Stored<void> pruneUnreferencedFile(const QString& path);
     Stored<void> selectBestFile(const QString& slug, EpisodeRecord& episode) const;

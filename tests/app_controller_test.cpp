@@ -4,6 +4,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -140,18 +141,22 @@ private slots:
         QCOMPARE(messages.size(), 1);
     }
 
-    // Two things done with an anime that the library says nothing of: they end the undo of what
-    // was linked as any other.
-    void aRuleOrADownloadEndsTheUndoOfLinking_data() {
-        QTest::addColumn<std::function<void(app::AnimeView&)>>("act");
-        const auto row = [](const char* name, const std::function<void(app::AnimeView&)>& act) {
+    // What is done that the library says nothing of ends the undo of what was linked as any other.
+    void whatTheLibrarySaysNothingOfEndsTheUndoOfLinking_data() {
+        QTest::addColumn<std::function<void(app::AppController&)>>("act");
+        const auto row = [](const char* name, const std::function<void(app::AppController&)>& act) {
             QTest::newRow(name) << act;
         };
-        row("rule", [](app::AnimeView& anime) { anime.setKeepAhead(2); });
-        row("download", [](app::AnimeView& anime) { anime.download(2); });
+        row("rule", [](app::AppController& app) { app.libraryAnime()->setKeepAhead(2); });
+        row("download", [](app::AppController& app) { app.libraryAnime()->download(2); });
+        row("AniList",
+            [](app::AppController& app) { app.anilist()->exclude(QStringLiteral("one")); });
+        row("playlist moved", [](app::AppController& app) { app.upNext()->move(0, 1); });
+        row("playlist emptied", [](app::AppController& app) { app.upNext()->clear(); });
+        row("download forgotten", [](app::AppController& app) { app.downloads()->forget(1); });
     }
-    void aRuleOrADownloadEndsTheUndoOfLinking() {
-        QFETCH(const std::function<void(app::AnimeView&)>, act);
+    void whatTheLibrarySaysNothingOfEndsTheUndoOfLinking() {
+        QFETCH(const std::function<void(app::AppController&)>, act);
         QTemporaryDir root;
         QVERIFY(root.isValid());
         app::AppPaths paths;
@@ -159,7 +164,8 @@ private slots:
         paths.downloads = root.filePath(QStringLiteral("downloads"));
         paths.apiBase = QUrl(QStringLiteral("http://127.0.0.1:1/"));
         paths.isolated = true;
-        paths.transfers = false;
+        paths.transfers = // nothing leaves the queue without them
+            QByteArrayView(QTest::currentDataTag()) == "download forgotten";
         paths.smoke = true;
         paths.detectJDownloader = false;
         const auto one = QStringLiteral("one");
@@ -167,19 +173,33 @@ private slots:
         {
             QFile file(video);
             QVERIFY(file.open(QIODevice::WriteOnly) && file.write("video") == 5);
+            file.close();
             const auto database =
                 storage::Database::open(root.filePath(QStringLiteral("library.sqlite3")));
             QVERIFY(database);
             library::LibraryRepository library(**database);
-            const auto before = library.around();
-            QVERIFY(before);
             library::AnimeRecord anime;
-            anime.slug = anime.title = one;
+            anime.slug = anime.title = QStringLiteral("mine");
             QList<api::Episode> episodes(2);
             for (int index = 0; index < 2; ++index) {
                 episodes[index].id = QString::number(index);
                 episodes[index].number = index + 1;
             }
+            QVERIFY(library.saveSnapshot(anime));
+            QVERIFY(library.join(anime.slug));
+            QVERIFY(library.syncEpisodes(anime.slug, episodes, false));
+            QVERIFY(library.upNext().put(
+                {{.slug = anime.slug, .number = 1}, {.slug = anime.slug, .number = 2}},
+                library::UpNext::Place::Last));
+            QVERIFY((*database)->run(
+                QStringLiteral(
+                    "INSERT INTO download(id, slug, number, anime_title, state, target_path, "
+                    "queue_order, created_at, updated_at) VALUES (1, 'mine', 1, 'mine', "
+                    "'cancelled', ?, 1, 1, 1)"),
+                {root.filePath(QStringLiteral("mine-1.mp4"))}));
+            const auto before = backup::libraryNow(paths.data);
+            QVERIFY(before);
+            anime.slug = anime.title = one;
             QVERIFY(library.saveSnapshot(anime));
             QVERIFY(library.join(one, library::LibraryRepository::By::App));
             QVERIFY(library.syncEpisodes(one, episodes, false));
@@ -188,15 +208,19 @@ private slots:
                 {}, {}, {.folder = root.path(), .added = {one}, .before = *before}));
         }
 
+        const auto id = qScopeGuard([] { qunsetenv("ANIMEHUB_ANILIST_CLIENT_ID"); });
+        qputenv("ANIMEHUB_ANILIST_CLIENT_ID", "1"); // nobody signs in
         app::AppController controller(paths);
         QVERIFY2(controller.ready(), qPrintable(controller.problem()));
+        if (paths.transfers)
+            controller.start();
         controller.backup()->refreshFiles();
         QTRY_VERIFY(!controller.backup()->linkedText().isEmpty());
         controller.libraryAnime()->open(one);
         QTRY_VERIFY(controller.libraryAnime()->loaded());
         QTest::qWait(200); // whatever opening it says
         QVERIFY(!controller.backup()->linkedText().isEmpty());
-        act(*controller.libraryAnime());
+        act(controller);
         QTRY_COMPARE(controller.backup()->linkedText(), QString());
     }
 };

@@ -165,7 +165,9 @@ public:
     // already stays as it is. Refreshed either way.
     Stored<void> addFound(const AnimeRecord& snapshot);
     // See LibraryRepository::takeOut.
-    Stored<void> takeOut(const WorkChange::Around& before);
+    Stored<void> takeOut(const QStringList& works, const WorkChange::Around& before);
+    // Tells of the works that have gone out of the library another way.
+    void wentOut(const QStringList& works);
     Stored<void> seen(const QString& slug); // the user looked at its new episodes
 
     // Puts episodes of a work in the playlist (UpNext), in that order, or moves them there; the

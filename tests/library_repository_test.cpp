@@ -2,6 +2,7 @@
 #include "http_test_server.h"
 #include "library/library_repository.h"
 #include "library/library_service.h"
+#include "library_dump.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -3450,93 +3451,124 @@ private slots:
         QVERIFY(list->at(2).members.isEmpty());
     }
 
-    // By hand, until it is out and the app puts it there again.
-    void whatIsPutByHandIsTouched() {
-        const auto before = repository_->around();
-        QVERIFY(before);
-        const auto record = frieren();
-        const auto touched = [&] { return *repository_->touchedSince(*before); };
-        const auto byApp = [&] {
-            QVERIFY(repository_->setInLibrary(record.slug, false));
-            QVERIFY(repository_->join(record.slug, LibraryRepository::By::App));
-            QVERIFY(!touched());
-        };
-        QVERIFY(repository_->saveSnapshot(record));
-        byApp();
-        QVERIFY(repository_->join(record.slug));
-        QVERIFY(touched());
-        QCOMPARE(*repository_->takeOut(*before), QStringList());
-        byApp();
-        // Done and taken back: it was done.
-        for (const auto flag : {Flag::Notify, Flag::Favorite, Flag::AutoDownload}) {
-            const bool was = flag == Flag::Notify;
-            QVERIFY(repository_->setFlag(record.slug, flag, !was));
-            QVERIFY(repository_->setFlag(record.slug, flag, was));
-            QVERIFY(touched());
-            byApp();
-        }
-        for (const auto& act :
-             {&LibraryRepository::setWatchLater, &LibraryRepository::setArchived}) {
-            QVERIFY((*repository_.*act)(record.slug, true));
-            QVERIFY((*repository_.*act)(record.slug, false));
-            QVERIFY(touched());
-            byApp();
-        }
-        // The rest is seen in the work itself.
-        QVERIFY(repository_->setAudio(record.slug, api::Audio::Dub));
-        QVERIFY(touched());
-        QVERIFY(repository_->setAudio(record.slug, std::nullopt));
-        QVERIFY(repository_->setNote(record.slug, QStringLiteral("Note")));
-        QVERIFY(touched());
-        QVERIFY(repository_->setNote(record.slug, QString()));
-        QVERIFY(repository_->setScore(record.slug, 7));
-        QVERIFY(touched());
-        QVERIFY(repository_->setScore(record.slug, std::nullopt));
-        for (const auto* column : {"keep_ahead", "favorite", "watch_later", "auto_download"}) {
-            const auto set = QStringLiteral("UPDATE anime SET %1 = ?").arg(QLatin1String(column));
-            QVERIFY(database_->run(set, {1}));
-            QVERIFY(touched());
-            QVERIFY(database_->run(set, {0}));
-        }
-        QVERIFY(!touched());
-        const auto joined = [&] {
-            return repository_->changeLog().joined(record.slug)->has_value();
-        };
-        QVERIFY(joined());
-        QCOMPARE(*repository_->takeOut(*before), QStringList{record.slug});
-        QVERIFY(!joined());
-        QVERIFY(!touched());
-        QVERIFY(repository_->join(record.slug, LibraryRepository::By::App));
-        // Watched and not: nothing says it but when.
-        QVERIFY(repository_->markEpisodes(record.slug, {1}, true));
-        QVERIFY(repository_->markEpisodes(record.slug, {1}, false));
-        QVERIFY(touched());
-        QVERIFY(database_->run(QStringLiteral("UPDATE anime SET last_activity_at = NULL")));
-        QVERIFY(!touched());
-        // As AniList brings it, and as a player that said nothing of its state leaves it.
-        QVERIFY(database_->run(QStringLiteral("UPDATE episode SET state = 2 WHERE number = 1")));
-        QVERIFY(touched());
-        QVERIFY(database_->run(QStringLiteral("UPDATE episode SET state = 0")));
-        QVERIFY(
-            database_->run(QStringLiteral("INSERT INTO viewing(slug, number, source, "
-                                          "started_at, ended_at) VALUES (?, 1, 'player', 1, 2)"),
-                           {record.slug}));
-        QVERIFY(touched());
-        QVERIFY(database_->run(QStringLiteral("DELETE FROM viewing")));
-        QVERIFY(!touched());
-        // Taken out by hand, and that taken back.
-        QVERIFY(repository_->join(record.slug, LibraryRepository::By::App));
-        const auto removal = repository_->change(
-            record.slug, [&] { return repository_->removePersonalRecord(record.slug); });
-        QVERIFY(removal);
-        QVERIFY(touched());
-        QVERIFY(repository_->undo(*removal));
-        QVERIFY(inLibrary(record.slug));
-        QVERIFY(!touched());
+    // The library as it is, and whether it is still so but for those works and what they brought.
+    LibraryImage image() const {
+        return *repository_->image();
+    }
+    bool only(const LibraryImage& before, const QStringList& added) const {
+        return *repository_->onlyAdded(before, added);
     }
 
-    // One of the works that joined is theirs: it stays with those of its franchise, and the others
-    // go.
+    // Whatever is said of a work, be it one that was there, one that joined or one that is only
+    // remembered; once it is as it was, it is only as it was if nothing keeps that it was done.
+    void anyChangeIsSeen() {
+        const auto there = QStringLiteral("there");
+        const auto joined = QStringLiteral("joined");
+        const auto known = QStringLiteral("known");
+        join(there);
+        join(QStringLiteral("other"));
+        join(known);
+        QVERIFY(repository_->setInLibrary(known, false));
+        QVERIFY(repository_->setWatchState(there, 1, WatchState::Watched));
+        const auto before = image();
+        join(joined);
+        QVERIFY(repository_->syncEpisodes(joined, episodes(2), false));
+        QVERIFY(only(before, {joined}));
+        QVERIFY(!only(before, {}));
+        const auto run = [&](const QString& sql, const QVariantList& values = {}) {
+            const auto done = database_->run(sql, values);
+            QVERIFY2(done, done ? "" : qPrintable(done.error().message));
+        };
+        // There and back, by the row alone.
+        for (const auto& slug : {there, joined, known}) {
+            for (const auto& [column, value] : {std::pair{"favorite", QVariant(1)},
+                                                {"score", 7},
+                                                {"note", QStringLiteral("Note")},
+                                                {"audio", QStringLiteral("DUB")},
+                                                {"watch_later", 1},
+                                                {"keep_ahead", 2},
+                                                {"auto_download", 1},
+                                                {"last_activity_at", 5}}) {
+                if (slug == joined && qstrcmp(column, "auto_download") == 0) {
+                    continue; // by hand it leaves its mark, below; by itself it goes with it
+                }
+                const auto now = QStringLiteral("SELECT %1 FROM anime WHERE slug = ?")
+                                     .arg(QLatin1StringView(column));
+                const auto set = QStringLiteral("UPDATE anime SET %1 = ? WHERE slug = ?")
+                                     .arg(QLatin1StringView(column));
+                auto rows = database_->run(now, {slug});
+                QVERIFY(rows && rows->next());
+                const auto had = rows->value(0);
+                rows->finish();
+                run(set, {value, slug});
+                QVERIFY2(!only(before, {joined}), column);
+                run(set, {had, slug});
+                QVERIFY2(only(before, {joined}), column);
+            }
+        }
+        struct Act {
+            const char* name;
+            QString act;
+            QString back;
+        };
+        for (const auto& [name, act, back] :
+             {Act{"watched", QStringLiteral("UPDATE episode SET state = 2 WHERE slug = 'joined'"),
+                  QStringLiteral("UPDATE episode SET state = 0 WHERE slug = 'joined'")},
+              {"not watched", QStringLiteral("UPDATE episode SET state = 0 WHERE slug = 'there'"),
+               QStringLiteral("UPDATE episode SET state = 2 WHERE slug = 'there'")},
+              {"played",
+               QStringLiteral("INSERT INTO viewing(id, slug, number, source, started_at, ended_at) "
+                              "VALUES (9, 'there', 1, 'player', 1, 2)"),
+               QStringLiteral("DELETE FROM viewing WHERE id = 9")},
+              {"playlist",
+               QStringLiteral("INSERT INTO up_next(position, slug, number, added_at) VALUES (1, "
+                              "'joined', 1, 1)"),
+               QStringLiteral("DELETE FROM up_next")},
+              {"rule", QStringLiteral("INSERT INTO maintenance VALUES ('keep_ahead.bin/there', 1)"),
+               QStringLiteral("DELETE FROM maintenance WHERE name = 'keep_ahead.bin/there'")},
+              {"refused",
+               QStringLiteral("INSERT INTO maintenance VALUES ('keep_ahead.skip/there/1', 1)"),
+               QStringLiteral("DELETE FROM maintenance WHERE name = 'keep_ahead.skip/there/1'")},
+              {"AniList",
+               QStringLiteral("INSERT INTO anilist_match(slug, state, manual, checked_at) VALUES "
+                              "('there', 'missing', 1, 1)"),
+               QStringLiteral("DELETE FROM anilist_match")},
+              {"download",
+               QStringLiteral("INSERT INTO download(slug, number, anime_title, state, target_path, "
+                              "queue_order, created_at, updated_at) VALUES ('joined', 1, '', "
+                              "'queued', 'x', 1, 1, 1)"),
+               QStringLiteral("DELETE FROM download")},
+              {"relation",
+               QStringLiteral("INSERT INTO anime_relation(source_slug, target_slug) VALUES "
+                              "('there', 'other')"),
+               QStringLiteral("DELETE FROM anime_relation")},
+              {"out", QStringLiteral("INSERT INTO personal_exclusion VALUES ('known')"),
+               QStringLiteral("DELETE FROM personal_exclusion WHERE slug = 'known'")},
+              {"archived", QStringLiteral("UPDATE anime SET archived = 1 WHERE slug = 'there'"),
+               QStringLiteral("UPDATE anime SET archived = 0 WHERE slug = 'there'")}}) {
+            run(act);
+            QVERIFY2(!only(before, {joined}), name);
+            run(back);
+            QVERIFY2(only(before, {joined}), name);
+        }
+        // What the catalog and AniList say by themselves is not the person's.
+        run(QStringLiteral("UPDATE anime SET title = 'Another', synopsis = 'Another'"));
+        run(QStringLiteral("INSERT INTO anilist_match(slug, state, checked_at) VALUES ('there', "
+                           "'missing', 1)"));
+        QVERIFY(only(before, {joined}));
+        // By hand, done and taken back: it was done.
+        QVERIFY(repository_->setFlag(joined, Flag::Notify, false));
+        QVERIFY(repository_->setFlag(joined, Flag::Notify, true));
+        QVERIFY(!only(before, {joined}));
+        QVERIFY(repository_->setInLibrary(joined, false));
+        QVERIFY(only(before, {joined}));
+        // Gone, one that was there.
+        QVERIFY(repository_->removePersonalRecord(there));
+        QVERIFY(!only(before, {joined}));
+    }
+
+    // One of the works added is theirs already: it stays with those of its franchise, and the
+    // others go.
     void whatIsTheirsStaysWithItsFranchise() {
         const auto name = [](const QString& saga, int season) {
             return QStringLiteral("%1-%2").arg(saga).arg(season);
@@ -3544,9 +3576,11 @@ private slots:
         const auto a = QStringLiteral("a");
         const auto b = QStringLiteral("b");
         const auto c = QStringLiteral("c");
-        const auto before = repository_->around();
-        QVERIFY(before);
+        QStringList added{QStringLiteral("mine")}; // before the others joined
+        join(added.first());
+        const auto before = image().around;
         for (const auto& saga : {a, b, c}) {
+            added += {name(saga, 1), name(saga, 2)};
             for (const int season : {1, 2}) {
                 join(name(saga, season));
             }
@@ -3556,66 +3590,67 @@ private slots:
         QCOMPARE(repository_->franchises()->size(), 3);
         QVERIFY(repository_->setNote(name(a, 1), QStringLiteral("Note")));
         QVERIFY(repository_->importEpisodeFile(name(b, 2), 1, QStringLiteral("/b.mp4"), 5, false));
-        auto out = *repository_->takeOut(*before);
+        auto out = *repository_->takeOut(added, before);
         out.sort();
         QCOMPARE(out, (QStringList{name(c, 1), name(c, 2)}));
         QCOMPARE(repository_->franchises()->size(), 2);
-        QCOMPARE(*repository_->takeOut(*before), QStringList());
-        QCOMPARE(repository_->librarySlugs()->size(), 4);
+        QCOMPARE(*repository_->takeOut(added, before), QStringList());
+        QCOMPARE(repository_->librarySlugs()->size(), 5);
     }
 
-    // Of a work that joined since: its relations from before. And what their franchises are
-    // without it.
-    void takingOutLeavesWhatWasThere() {
+    // A work joins, and with it others of theirs that are one after another: undone, all of it is
+    // as it was, name, members and relations.
+    void puttingBackLeavesWhatWasThere() {
         const auto s = [](const char* slug) { return QString::fromLatin1(slug); };
-        for (const auto* slug : {"first", "second", "after", "far", "farther", "near"}) {
+        for (const auto* slug : {"first", "second", "after", "near"}) {
             join(s(slug));
         }
         join(s("linked"));
-        QVERIFY(repository_->setInLibrary(s("linked"), false));
-        const auto theirs = repository_->createFranchise(s("first"));
+        QVERIFY(repository_->removePersonalRecord(s("linked")));
+        QVERIFY(database_->run(
+            QStringLiteral("UPDATE anime SET notify = 0, archived = 1 WHERE slug = 'linked'")));
+        const auto theirs = repository_->createFranchise(s("Before"));
         const auto other = repository_->createFranchise(s("near"));
         QVERIFY(theirs && other);
         QVERIFY(repository_->setFranchiseMember(*theirs, s("first"), true)); // by hand
         group(*theirs, s("second"));
         group(*other, s("near"));
         relate(s("first"), s("linked"));
-        const auto before = repository_->around();
-        QVERIFY(before);
+        const auto said = testing::everythingIn(*database_);
+        const auto before = image();
         QVERIFY(repository_->join(s("linked"), LibraryRepository::By::App));
-        QVERIFY(!*repository_->touchedSince(*before));
         QVERIFY(database_->run(QStringLiteral(
             "INSERT INTO episode(slug, number, known_at, is_new) VALUES ('linked', 1, 1, 1)")));
-        for (const auto* slug : {"linked", "after", "far", "farther"}) {
+        join(s("brought"));
+        for (const auto* slug : {"linked", "after", "brought"}) {
             group(*theirs, s(slug));
         }
-        relate(s("second"), s("after"));
-        relate(s("linked"), s("far"));
-        relate(s("far"), s("farther"));
-        relate(s("farther"), s("near"));
-        QVERIFY(!*repository_->touchedSince(*before));
-        QCOMPARE(*repository_->takeOut(*before), QStringList{s("linked")});
+        relate(s("linked"), s("brought"));
+        relate(s("brought"), s("after"));
+        QVERIFY(database_->run(QStringLiteral("UPDATE franchise SET title = 'linked' WHERE id = ?"),
+                               {*theirs}));
+        QVERIFY(only(before, {s("linked")}));
+        // One that nobody linked brought another: that one is not of linking.
+        QVERIFY(!only(before, {}));
+        join(s("stranger"));
+        QVERIFY(!only(before, {s("linked")}));
+        group(*other, s("stranger"));
+        QVERIFY(!only(before, {s("linked")}));
+        QVERIFY(only(before, {s("linked"), s("stranger")}));
+        const auto back = repository_->putBack(before);
+        QVERIFY2(back, back ? "" : qPrintable(back.error().message));
+        auto out = *back;
+        out.sort();
+        QCOMPARE(out, (QStringList{s("brought"), s("linked"), s("stranger")}));
         QCOMPARE(database_->run(QStringLiteral("SELECT 1 FROM episode WHERE is_new = 1"))->next(),
                  false);
-        // Its relation from before is not of linking; the one of since is.
-        QStringList relations;
-        auto rows = database_->run(QStringLiteral("SELECT target_slug FROM anime_relation WHERE "
-                                                  "source_slug IN ('first', 'linked')"));
-        QVERIFY(rows);
-        while (rows->next()) {
-            relations.append(rows->value(0).toString());
-        }
-        QCOMPARE(relations, QStringList{s("linked")});
-        // One that follows theirs stays with them; two next to another franchise are left for it.
-        QHash<qint64, QStringList> members;
-        const auto franchises = repository_->franchises();
-        for (const auto& franchise : *franchises) {
-            members.insert(franchise.id, franchise.members);
-        }
-        QCOMPARE(members.size(), 2);
-        members[*theirs].sort();
-        QCOMPARE(members[*theirs], (QStringList{s("after"), s("first"), s("second")}));
-        QCOMPARE(members[*other], QStringList{s("near")});
+        QVERIFY(!repository_->changeLog().joined(s("linked"))->has_value());
+        // The episodes and the works it has heard of since are the catalog's.
+        QVERIFY(database_->run(QStringLiteral("DELETE FROM episode")));
+        QVERIFY(database_->run(
+            QStringLiteral("DELETE FROM anime WHERE slug IN ('brought', 'stranger')")));
+        COMPARE_LIBRARY(testing::everythingIn(*database_), said);
+        QVERIFY(only(before, {}));
     }
 
     // Another connection writes between what a transaction reads and what it writes: it waits.
@@ -3645,49 +3680,58 @@ private slots:
         QVERIFY((*other)->run(write, {QStringLiteral("other")}));
     }
 
-    // The franchise a work leaves is called as it was, whatever it would be called now.
-    void theFranchiseItLeavesKeepsItsName() {
-        const auto franchise = repository_->createFranchise(QStringLiteral("Before"));
-        QVERIFY(franchise);
-        for (const auto& slug : {QStringLiteral("one"), QStringLiteral("two")}) {
-            join(slug);
-            group(*franchise, slug);
-        }
-        const auto before = repository_->around();
-        QVERIFY(before);
-        join(QStringLiteral("three"));
-        group(*franchise, QStringLiteral("three"));
-        QCOMPARE(*repository_->takeOut(*before), QStringList{QStringLiteral("three")});
-        const auto left = repository_->franchises();
-        QCOMPARE(left->size(), 1);
-        QCOMPARE(left->first().title, QStringLiteral("Before"));
-        QCOMPARE(left->first().members.size(), 2);
-    }
-
-    // Two that are one after the other go on together without the one that put them so.
-    void theFranchiseOfTwoOutlivesTheOneThatMadeIt() {
+    // Theirs from before are put in a franchise, or parted from one, by anything but what joined.
+    void theirFranchisesAreTheirs() {
         const auto one = QStringLiteral("one");
         const auto two = QStringLiteral("two");
         const auto linked = QStringLiteral("linked");
         join(one);
         join(two);
-        const auto before = repository_->around();
-        QVERIFY(before);
-        QVERIFY(repository_->setFlag(one, Flag::Notify, false));
-        QVERIFY(repository_->setFlag(two, Flag::Notify, false));
+        const auto mine = repository_->createFranchise(QStringLiteral("Mine"), one);
+        QVERIFY(mine);
+        join(QStringLiteral("three"));
+        group(*mine, QStringLiteral("three"));
+        relate(one, QStringLiteral("three"));
+        const auto before = image();
+        group(*mine, two); // by itself, and by nothing that joined
+        QVERIFY(!only(before, {}));
+        QVERIFY(database_->run(QStringLiteral("DELETE FROM franchise_member WHERE slug = 'two'")));
+        QVERIFY(only(before, {}));
         join(linked);
-        const auto franchise = repository_->createFranchise(linked);
-        QVERIFY(franchise);
-        for (const auto& slug : {one, two, linked}) {
-            group(*franchise, slug);
-        }
-        relate(linked, one);
-        relate(one, two);
-        QCOMPARE(*repository_->takeOut(*before), QStringList{linked});
-        const auto left = repository_->franchises();
-        QCOMPARE(left->size(), 1);
-        QCOMPARE(left->first().title, one);
-        QCOMPARE(left->first().members, (QStringList{one, two}));
+        group(*mine, linked);
+        QVERIFY(only(before, {linked}));
+        group(*mine, two); // the one that joined is of it
+        QVERIFY(only(before, {linked}));
+        const auto apart = repository_->createFranchise(two);
+        QVERIFY(apart);
+        QVERIFY(!only(before, {linked}));
+        QVERIFY(database_->run(QStringLiteral("DELETE FROM franchise WHERE id = ?"), {*apart}));
+        QVERIFY(only(before, {linked}));
+        // One the app had put there, and how it knew.
+        QVERIFY(
+            database_->run(QStringLiteral("DELETE FROM franchise_member WHERE slug = 'three'")));
+        QVERIFY(!only(before, {linked}));
+        group(*mine, QStringLiteral("three"));
+        QVERIFY(database_->run(QStringLiteral("DELETE FROM anime_relation")));
+        QVERIFY(!only(before, {linked}));
+        relate(one, QStringLiteral("three"));
+        QVERIFY(only(before, {linked}));
+        // Left out of it by hand.
+        QVERIFY(repository_->setFranchiseMember(*mine, one, false));
+        QVERIFY(!only(before, {linked}));
+        QVERIFY(repository_->setFranchiseMember(*mine, one, true));
+        QVERIFY(only(before, {linked}));
+        QVERIFY(repository_->setFranchiseMember(*mine, two, true));
+        QVERIFY(!only(before, {linked}));
+        QVERIFY(database_->run(QStringLiteral("DELETE FROM franchise WHERE id = ?"), {*mine}));
+        QVERIFY(!only(before, {linked}));
+        // One that had no works left.
+        const auto empty = repository_->createFranchise(two);
+        QVERIFY(empty && database_->run(QStringLiteral("DELETE FROM franchise_member")));
+        const auto again = image();
+        QVERIFY(only(again, {}));
+        QVERIFY(database_->run(QStringLiteral("DELETE FROM franchise WHERE id = ?"), {*empty}));
+        QVERIFY(!only(again, {}));
     }
 
     // It is done where the window is drawn: what it costs is the franchise's, not the library's.
@@ -3695,11 +3739,12 @@ private slots:
         for (int other = 0; other < 300; ++other) {
             join(QStringLiteral("other-%1").arg(other));
         }
-        const auto before = repository_->around();
-        QVERIFY(before);
+        const auto before = image().around;
         constexpr int kSeasons = 40;
+        QStringList added;
         for (int season = 0; season < kSeasons; ++season) {
-            join(QStringLiteral("season-%1").arg(season));
+            added.append(QStringLiteral("season-%1").arg(season));
+            join(added.last());
             if (season > 0) {
                 relate(QStringLiteral("season-%1").arg(season - 1),
                        QStringLiteral("season-%1").arg(season));
@@ -3707,7 +3752,7 @@ private slots:
         }
         QVERIFY(repository_->groupLinkedWorks());
         const auto statements = database_->statementCount();
-        const auto out = repository_->takeOut(*before);
+        const auto out = repository_->takeOut(added.first(1), before);
         const auto cost = database_->statementCount() - statements;
         QVERIFY(out);
         QCOMPARE(out->size(), kSeasons);

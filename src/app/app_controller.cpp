@@ -541,10 +541,20 @@ AppController::AppController(AppPaths paths, QObject* parent)
                                                 paths_.portable ? paths_.data : QString());
     connect(backup_view_.get(), &BackupView::message, this, &AppController::message);
     // The library says nothing of these.
-    connect(downloads_.get(), &downloads::DownloadManager::taskAdded, backup_view_.get(),
+    for (const auto signal :
+         {&downloads::DownloadManager::taskAdded, &downloads::DownloadManager::taskRemoved})
+        connect(downloads_.get(), signal, backup_view_.get(), &BackupView::reviewLink);
+    connect(up_next_view_.get(), &UpNextView::rowsInserted, backup_view_.get(),
+            &BackupView::reviewLink);
+    connect(up_next_view_.get(), &UpNextView::rowsRemoved, backup_view_.get(),
+            &BackupView::reviewLink);
+    connect(up_next_view_.get(), &UpNextView::rowsMoved, backup_view_.get(),
             &BackupView::reviewLink);
     connect(keep_ahead_.get(), &downloads::KeepAhead::ruleChanged, backup_view_.get(),
             &BackupView::reviewLink);
+    if (anilist_)
+        connect(anilist_.get(), &integrations::anilist::Service::changed, backup_view_.get(),
+                &BackupView::reviewLink);
     connect(backup_view_.get(), &BackupView::restartNeeded, this, [this] {
         restarting_ = true;
         quit();

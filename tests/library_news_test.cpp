@@ -2190,7 +2190,7 @@ private:
                 if (his.inside) {
                     continue;
                 }
-                linked = repository_->around().value();
+                linked = repository_->image().value().around;
                 done = service_->addFound(recordOf(a)).has_value();
                 moved([](His& his) { his.inside = true; });
                 steps << u"link"_s;
@@ -2200,7 +2200,7 @@ private:
                     continue;
                 }
                 const bool stays = isHis(library(), a);
-                done = service_->takeOut(*std::exchange(linked, std::nullopt)).has_value();
+                done = service_->takeOut({a}, *std::exchange(linked, std::nullopt)).has_value();
                 if (his.inside && !stays) {
                     moved([](His& his) {
                         his.inside = his.automatic = false;

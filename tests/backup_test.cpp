@@ -14,6 +14,9 @@
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QRegularExpression>
@@ -2108,34 +2111,85 @@ private slots:
         QCOMPARE(*rememberMissing(data_, *linkedFiles(data_)), 0);
         QCOMPARE(lastLink(data_)->episodes, 30);
         QCOMPARE(lastLink(data_)->folder, folder);
-        // One that the person changed since is theirs.
-        {
-            const auto database = Database::open(libraryPath(data_));
-            library::LibraryRepository library(**database);
-            QVERIFY(library.clearEpisodeFile(u"obra-7"_s, 1));
-        }
-        QCOMPARE(lastLink(data_)->episodes, 29);
         const auto undone = undoLink(data_);
-        QCOMPARE(undone->works.size(), 29);
+        QCOMPARE(undone->works.size(), 30);
         QCOMPARE(undone->origin.downloads, u"D:/x"_s);
-        QCOMPARE(state(), QStringList()); // where they were there is still nothing
-        QCOMPARE(*rememberMissing(data_, {}), 29);
+        QCOMPARE(state(), before);
+        QCOMPARE(*rememberMissing(data_, *linkedFiles(data_)), 30);
         QCOMPARE(searchFolder(data_, folder)->found.size(), 30);
         QCOMPARE(lastLink(data_)->episodes, 0);
         QVERIFY(undoLink(data_)->works.isEmpty());
 
-        // Nor can it be once one that was not there is put by hand, though nobody has looked yet.
+        // Once anything else is different, though nobody has looked yet, and from then on.
+        const auto change = [this](const std::function<void(library::LibraryRepository&)>& act) {
+            const auto database = Database::open(libraryPath(data_));
+            library::LibraryRepository library(**database);
+            act(library);
+        };
         QCOMPARE(linkFound(data_, found)->size(), 30);
+        change([](auto& library) { QVERIFY(library.clearEpisodeFile(u"obra-7"_s, 1)); });
+        QVERIFY(undoLink(data_)->works.isEmpty());
+        change([&](auto& library) {
+            QVERIFY(library.setEpisodeFile(u"obra-7"_s, 1, found[6].path, 5));
+        });
+        QCOMPARE(state().size(), 30);
+        QCOMPARE(lastLink(data_)->episodes, 0);
+        QVERIFY(undoLink(data_)->works.isEmpty());
+        QCOMPARE(state().size(), 30);
+    }
+
+    // Without what there was, all of it would seem to have joined since, and would go.
+    void linkingIsNotUndoneBlindly() {
         {
             const auto database = Database::open(libraryPath(data_));
             library::LibraryRepository library(**database);
-            library::AnimeRecord another;
-            another.slug = another.title = u"another"_s;
-            QVERIFY(library.saveSnapshot(another));
-            QVERIFY(library.join(another.slug));
+            library::AnimeRecord anime;
+            anime.slug = anime.title = u"one"_s;
+            QList<api::Episode> episodes(1);
+            episodes.first().id = u"1"_s;
+            episodes.first().number = 1;
+            QVERIFY(library.saveSnapshot(anime));
+            QVERIFY(library.join(anime.slug, library::LibraryRepository::By::App));
+            QVERIFY(library.syncEpisodes(anime.slug, episodes, false));
         }
-        QVERIFY(undoLink(data_)->works.isEmpty());
-        QCOMPARE(state().size(), 30);
+        const auto video = path(u"one - 01.mp4"_s);
+        write(video, "video");
+        QCOMPARE(
+            linkFound(data_, {{.slug = u"one"_s, .number = 1, .path = video, .size = 5}})->size(),
+            1);
+        QCOMPARE(lastLink(data_)->episodes, 1);
+        const auto name = QDir(data_).filePath(u"last-link.json"_s);
+        QFile file(name);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto whole = file.readAll();
+        file.close();
+        const auto with = [&whole](const QString& part, const QJsonValue& value) {
+            auto record = QJsonDocument::fromJson(whole).object();
+            auto before = record[u"before"_s].toObject();
+            (before.contains(part) ? before[part] : record[part]) = value;
+            if (before.contains(part))
+                record[u"before"_s] = before;
+            return QJsonDocument(record).toJson();
+        };
+        for (const auto& damaged :
+             {QByteArray(), QByteArray("{"), QByteArray("[1]"), whole.first(whole.size() / 2),
+              with(u"before"_s, QJsonObject()), with(u"before"_s, 1),
+              with(u"library"_s, QJsonArray()), with(u"library"_s, QJsonValue()),
+              with(u"members"_s, u"none"_s), with(u"outside"_s, QJsonValue()),
+              with(u"personal"_s, QString()), with(u"files"_s, QString())}) {
+            for (const bool asked : {false, true}) {
+                write(name, damaged);
+                if (asked)
+                    QCOMPARE(lastLink(data_)->episodes, 0);
+                else
+                    QVERIFY(!undoLink(data_)->origin.before);
+                QVERIFY2(!QFileInfo::exists(name), damaged.constData());
+                QCOMPARE(linkedFiles(data_)->size(), 1);
+            }
+        }
+        write(name, whole);
+        QCOMPARE(undoLink(data_)->works.size(), 1);
+        QVERIFY(linkedFiles(data_)->isEmpty());
     }
 
     // What was linked last was so in the library there was, though the copy has those links too.
@@ -2406,6 +2460,17 @@ private slots:
                 [done](const Backed<QStringList>& works) { done(works->size() == 1000); });
         }));
         QCOMPARE(linked, 2000);
+        QVERIFY(measure("what there was", [&](const auto& done) {
+            service.askLibrary([done](const Backed<LibraryBefore>& now) { done(bool(now)); });
+        }));
+        QVERIFY(measure("whether it can be undone", [&](const auto& done) {
+            service.askLastLink(
+                [done](const Backed<LastLink>& last) { done(last && last->episodes == 2000); });
+        }));
+        QVERIFY(measure("undo", [&](const auto& done) {
+            service.undoLink(
+                [done](const Backed<UndoneLink>& undone) { done(undone->works.size() == 1000); });
+        }));
         QElapsedTimer apply;
         apply.start();
         QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);

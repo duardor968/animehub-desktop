@@ -72,10 +72,12 @@ public:
     // Leaves the copy ready for the next start to restore it.
     void stage(const QString& path, Done<BackupManifest> done);
     void search(const QString& folder, std::function<void(int)> looked, Done<SearchResult> done);
+    // The library now, for LinkOrigin::before.
+    void askLibrary(Done<LibraryBefore> done);
     void link(const QList<FoundEpisode>& found, std::function<void(int)> gone_through,
               Done<QStringList> done, const LinkOrigin& origin = {});
     void undoLink(Done<UndoneLink> done);
-    // The last links are undone whole, or stay for good.
+    // The last links stay for good.
     void forgetLastLink();
     void askLastLink(Done<LastLink> done);
     // Reads the library's files at once, so that what it forgets right after is remembered.

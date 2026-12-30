@@ -169,6 +169,9 @@ BackupView::BackupView(backup::BackupService& service, library::LibraryService& 
     review_link_.setSingleShot(true);
     review_link_.setInterval(kLinkReviewDelay);
     connect(&review_link_, &QTimer::timeout, this, [this] {
+        // Half undone, the answer would be of neither before nor after: once it is, all is read.
+        if (activity_ == Activity::Undoing)
+            return;
         service_.askLastLink([this](const backup::Backed<backup::LastLink>& now) {
             const auto last = now.value_or(backup::LastLink{});
             // Kept meanwhile, there is none any more.
@@ -233,7 +236,7 @@ QString BackupView::activityText() const {
                    ? QStringLiteral("Buscando episodios…")
                    : QStringLiteral("Buscando episodios… %1 vídeos").arg(display::count(progress_));
     case Activity::Linking:
-        if (adding_)
+        if (adding_ || (!new_works_.isEmpty() && !before_)) // about to
             return QStringLiteral("Añadiendo animes… %1 de %2")
                 .arg(display::count(progress_), display::count(new_works_.size()));
         return progress_ == 0 || !search_
@@ -696,13 +699,17 @@ void BackupView::linkFound(bool download_there) {
         link();
         return;
     }
-    auto before = library_.repository().around();
-    if (!before) {
-        const auto error = unavailable(before.error());
-        finish(&error);
-        return;
-    }
-    before_ = std::move(*before);
+    service_.askLibrary([this](const backup::Backed<backup::LibraryBefore>& before) {
+        if (!before) {
+            finish(&before.error());
+            return;
+        }
+        before_ = *before;
+        addWorks();
+    });
+}
+
+void BackupView::addWorks() {
     adding_ = std::make_unique<QObject>();
     // Queued: joining says it changed before its episodes are asked for.
     const auto told = [this](const QString& slug) {
@@ -730,7 +737,7 @@ void BackupView::addNext() {
     const auto record = new_works_[progress_]; // whoever is told may stop it all
     // It came with another of these, and the person took it out before its turn.
     const auto excluded = library_.repository().isExcluded(record.slug);
-    if (excluded && *excluded && !before_->excluded.contains(record.slug)) {
+    if (excluded && *excluded && !before_->library.around.excluded.contains(record.slug)) {
         advance(progress_ + 1);
         if (adding_)
             addNext();
@@ -755,7 +762,7 @@ QStringList BackupView::newSlugs() const {
 std::optional<BackupError> BackupView::takeOutAdded() {
     if (!before_)
         return std::nullopt;
-    if (const auto out = library_.takeOut(*before_); !out)
+    if (const auto out = library_.takeOut(newSlugs(), before_->library.around); !out)
         return unavailable(out.error());
     return std::nullopt;
 }
@@ -766,7 +773,8 @@ void BackupView::link() {
         [this, download_there = download_there_,
          folder = search_->folder](const backup::Backed<QStringList>& works) {
             QString left_out;
-            auto error = takeOutAdded(); // those whose videos could not be linked
+            // Those whose videos could not be linked: with one, it stays.
+            auto error = takeOutAdded();
             if (works) {
                 if (download_there && !works->isEmpty())
                     settings_.setDownloadDirectory(folder);
@@ -780,6 +788,11 @@ void BackupView::link() {
             finish(error ? &*error : nullptr);
             emit searchChanged();
             refreshFiles();
+            // Those before stay for good. That these come is told, though they are as many.
+            if (works && !works->isEmpty()) {
+                last_link_ = {};
+                emit missingChanged();
+            }
             if (works)
                 emit linked();
             if (!left_out.isEmpty())
@@ -844,23 +857,18 @@ void BackupView::undoLink() {
     if (linkedText().isEmpty() || !begin(Activity::Undoing))
         return;
     service_.undoLink([this](const backup::Backed<backup::UndoneLink>& undone) {
-        std::optional<BackupError> error;
         if (undone) {
+            library_.wentOut(undone->out);
             changed(undone->works);
             const auto& origin = undone->origin;
             if (!origin.downloads.isEmpty() && settings_.downloadDirectory() == origin.folder)
                 settings_.setDownloadDirectory(origin.downloads);
-            if (origin.before) {
-                if (const auto out = library_.takeOut(*origin.before); !out)
-                    error = unavailable(out.error());
-            }
-            // Until it is whole, there is something left to undo.
-            if (!error)
-                service_.forgetLastLink();
-        } else {
-            error = undone.error();
         }
-        finish(error ? &*error : nullptr);
+        // It cannot be asked for again until what is said of it is of after.
+        on_read_ = [this, error = undone ? std::nullopt : std::optional(undone.error())] {
+            finish(error ? &*error : nullptr);
+            reviewLink();
+        };
         refreshFiles();
     });
 }
@@ -869,6 +877,8 @@ void BackupView::keepLink() {
     if (linkedText().isEmpty() || activity_ != Activity::None)
         return;
     service_.forgetLastLink();
+    if (refreshing_ > 0)
+        refreshFiles();
     last_link_ = {};
     emit missingChanged();
 }
@@ -882,6 +892,8 @@ void BackupView::dismissMissing() {
     if (missing_ == 0)
         return;
     service_.dismissMissing();
+    if (refreshing_ > 0)
+        refreshFiles();
     missing_ = 0;
     emit missingChanged();
 }
@@ -910,18 +922,25 @@ void BackupView::cancel() {
 }
 
 void BackupView::refreshFiles() {
+    ++refreshing_;
     service_.watchFiles([this](const backup::Backed<backup::FilesNow>& now) {
-        if (!now) {
+        --refreshing_;
+        if (now)
+            changed(now->returned);
+        else
             qWarning("missing files: %s", qPrintable(now.error().detail));
+        if (refreshing_ > 0) // asked again since: that one knows all
             return;
-        }
-        changed(now->returned);
-        if (now->missing != missing_ || now->lastLink != last_link_) {
-            missing_ = now->missing;
-            last_link_ = now->lastLink;
+        const auto missing = now ? now->missing : missing_;
+        const auto last = now ? now->lastLink : backup::LastLink{};
+        if (missing != missing_ || last != last_link_) {
+            missing_ = missing;
+            last_link_ = last;
             emit missingChanged();
             reviewLink(); // what was done while this was on its way
         }
+        if (on_read_)
+            std::exchange(on_read_, {})();
     });
 }
 

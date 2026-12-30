@@ -2417,17 +2417,20 @@ LibraryRepository::episodeFileMappings(const QString& path) const {
 
 Stored<void> LibraryRepository::removeEpisodeFile(const QString& slug, double number,
                                                   const QString& path) {
-    return database_.transaction([&]() -> Stored<void> {
-        auto result = database_.run(
-            QStringLiteral("DELETE FROM episode_file WHERE slug = ? AND number = ? AND file_id IN "
-                           "(SELECT id FROM media_file WHERE path_key = ?)"),
-            {slug, number, pathKey(path)});
-        if (!result)
-            return std::unexpected(result.error());
-        if (auto pruned = pruneUnreferencedFile(path); !pruned)
-            return pruned;
-        return updateLegacyFile(slug, number);
-    });
+    return database_.transaction([&] { return dropEpisodeFile(slug, number, path); });
+}
+
+Stored<void> LibraryRepository::dropEpisodeFile(const QString& slug, double number,
+                                                const QString& path) {
+    auto result = database_.run(
+        QStringLiteral("DELETE FROM episode_file WHERE slug = ? AND number = ? AND file_id IN "
+                       "(SELECT id FROM media_file WHERE path_key = ?)"),
+        {slug, number, pathKey(path)});
+    if (!result)
+        return std::unexpected(result.error());
+    if (auto pruned = pruneUnreferencedFile(path); !pruned)
+        return pruned;
+    return updateLegacyFile(slug, number);
 }
 
 Stored<void> LibraryRepository::importEpisodeFile(const QString& slug, double number,

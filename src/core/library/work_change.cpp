@@ -670,6 +670,71 @@ Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const Wor
     return {};
 }
 
+Stored<void> LibraryRepository::putOut(const QStringList& works, const WorkChange::Around& before) {
+    const auto going = listOf(works);
+    const auto excluded = before.excluded & QSet(works.begin(), works.end());
+    for (const auto& [sql, slugs] :
+         {std::pair{QStringLiteral("UPDATE anime SET in_library = 0, archived = 0, notify = 1, "
+                                   "added_at = NULL WHERE slug IN (SELECT value FROM "
+                                   "json_each(?))"),
+                    going},
+          {QStringLiteral("UPDATE episode SET is_new = 0 WHERE is_new = 1 AND slug IN (SELECT "
+                          "value FROM json_each(?))"),
+           going},
+          {QStringLiteral("INSERT OR IGNORE INTO personal_exclusion(slug) SELECT value FROM "
+                          "json_each(?)"),
+           listOf(excluded.values())}}) {
+        if (auto done = database_.run(sql, {slugs}); !done) {
+            return std::unexpected(done.error());
+        }
+    }
+    return change_log_.endJoins(works);
+}
+
+Stored<QStringList> LibraryRepository::takeOut(const QStringList& works,
+                                               const WorkChange::Around& before) {
+    QStringList out;
+    auto stored = database_.transaction([&]() -> Stored<void> {
+        for (const auto& work : works) {
+            // With those of its franchise, that would bring it back if they stay.
+            auto together = database_.run(
+                QStringLiteral(
+                    "SELECT a.slug, %1 AND NOT EXISTS (SELECT 1 FROM episode_file f WHERE f.slug = "
+                    "a.slug) FROM anime a WHERE a.in_library = 1 AND (a.slug = ? OR a.slug IN "
+                    "(SELECT o.slug FROM franchise_member m JOIN franchise_member o ON "
+                    "o.franchise_id = m.franchise_id AND o.included = 1 WHERE m.slug = ? AND "
+                    "m.included = 1))")
+                    .arg(kUntouched),
+                {work, work});
+            if (!together) {
+                return std::unexpected(together.error());
+            }
+            bool goes = false;
+            bool stays = false;
+            while (together->next()) {
+                const auto slug = together->value(0).toString();
+                const bool joined = !before.library.contains(slug);
+                goes = goes || (joined && slug == work);
+                stays = stays || (joined && !together->value(1).toBool());
+            }
+            together->finish();
+            if (!goes || stays) {
+                continue;
+            }
+            if (auto done = putOut({work}, before); !done) {
+                return done;
+            }
+            const auto left = leave(work, before);
+            if (!left) {
+                return std::unexpected(left.error());
+            }
+            out += *left + QStringList{work};
+        }
+        return {};
+    });
+    return stored ? Stored<QStringList>(out) : std::unexpected(stored.error());
+}
+
 Stored<QStringList> LibraryRepository::leave(const QString& work,
                                              const WorkChange::Around& before) {
     auto out = cameWith(work, before);
@@ -677,28 +742,8 @@ Stored<QStringList> LibraryRepository::leave(const QString& work,
         return out;
     }
     const auto gone = *out + QStringList{work};
-    const auto going = listOf(*out);
-    for (const auto& sql :
-         {QStringLiteral("UPDATE anime SET in_library = 0, archived = 0, notify = 1, added_at = "
-                         "NULL WHERE slug IN (SELECT value FROM json_each(?))"),
-          QStringLiteral("UPDATE episode SET is_new = 0 WHERE is_new = 1 AND slug IN (SELECT "
-                         "value FROM json_each(?))")}) {
-        if (auto done = database_.run(sql, {going}); !done) {
-            return std::unexpected(done.error());
-        }
-    }
-    if (auto ended = change_log_.endJoins(*out); !ended) {
-        return std::unexpected(ended.error());
-    }
-    for (const auto& slug : std::as_const(*out)) {
-        if (before.excluded.contains(slug)) {
-            if (auto done = database_.run(
-                    QStringLiteral("INSERT OR IGNORE INTO personal_exclusion(slug) VALUES (?)"),
-                    {slug});
-                !done) {
-                return std::unexpected(done.error());
-            }
-        }
+    if (auto done = putOut(*out, before); !done) {
+        return std::unexpected(done.error());
     }
     // Saved for later since, a work is not of a franchise and has no relations: as if it had
     // joined for that.

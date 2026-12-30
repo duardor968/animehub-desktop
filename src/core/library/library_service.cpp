@@ -372,20 +372,23 @@ Stored<bool> LibraryService::undo(const WorkChange& change) {
     return undone->any;
 }
 
-Stored<void> LibraryService::takeOut(const WorkChange::Around& before) {
-    const auto out = repository_.takeOut(before);
+Stored<void> LibraryService::takeOut(const QStringList& works, const WorkChange::Around& before) {
+    const auto out = repository_.takeOut(works, before);
     if (!out) {
         return std::unexpected(out.error());
     }
-    if (out->isEmpty()) {
-        return {};
-    }
-    for (const auto& work : *out) {
+    wentOut(*out);
+    return {};
+}
+
+void LibraryService::wentOut(const QStringList& works) {
+    for (const auto& work : works) {
         left(work);
         emit animeChanged(work);
     }
-    emit listChanged();
-    return {};
+    if (!works.isEmpty()) {
+        emit listChanged();
+    }
 }
 
 Stored<void> LibraryService::seen(const QString& slug) {

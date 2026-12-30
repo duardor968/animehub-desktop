@@ -377,6 +377,17 @@ void BackupService::search(const QString& folder, std::function<void(int)> looke
         std::move(done));
 }
 
+void BackupService::askLibrary(Done<LibraryBefore> done) {
+    const auto stop = personal();
+    run<LibraryBefore>(
+        stop, [data = data_](std::stop_token) { return libraryNow(data); },
+        [stop, done = std::move(done)](const Backed<LibraryBefore>& now) {
+            // Stopped with the answer on its way, nothing is begun from it.
+            done(stop.stop_requested() ? Backed<LibraryBefore>(failed(BackupIssue::Cancelled))
+                                       : now);
+        });
+}
+
 void BackupService::link(const QList<FoundEpisode>& found, std::function<void(int)> gone_through,
                          Done<QStringList> done, const LinkOrigin& origin) {
     run<QStringList>(

@@ -172,12 +172,13 @@ private:
     // The catalog did not answer about a title. When it only asks to wait, `again` asks the same.
     void unanswered(const api::ApiError& error, const std::function<void()>& again);
     void nextTitle();
+    void addWorks();
     // Adds the next of them, and links once all have their episodes.
     void addNext();
     void link();
     // The works found, and not in the library, by their slug.
     [[nodiscard]] QStringList newSlugs() const;
-    // Those leave the library again, with all that joined since, but for the ones that have videos.
+    // Those leave the library again, with what they brought, but for the ones that have videos.
     [[nodiscard]] std::optional<backup::BackupError> takeOutAdded();
     // Why some of them, or of the others found, have no video linked; empty when all have.
     [[nodiscard]] QString unlinkedText(const QStringList& linked) const;
@@ -208,11 +209,13 @@ private:
     QList<Named> titles_;
     int failures_ = 0;                // questions the catalog left unanswered, one after another
     std::unique_ptr<QObject> asking_; // while the catalog is asked; gone, nothing answers
-    QList<library::AnimeRecord> new_works_;             // recognised, and not in the library
-    std::unique_ptr<QObject> adding_;                   // while they join; gone, nothing goes on
-    std::optional<library::WorkChange::Around> before_; // the library until then
+    QList<library::AnimeRecord> new_works_;       // recognised, and not in the library
+    std::unique_ptr<QObject> adding_;             // while they join; gone, nothing goes on
+    std::optional<backup::LibraryBefore> before_; // the library until then
     bool download_there_ = false;
     int missing_ = 0;
+    int refreshing_ = 0;            // answers of refreshFiles() on their way
+    std::function<void()> on_read_; // once the last of them is here
     backup::LastLink last_link_;
     QTimer review_link_;
 };
