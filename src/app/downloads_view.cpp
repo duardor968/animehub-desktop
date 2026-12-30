@@ -1369,8 +1369,9 @@ void DownloadsView::rebuild() {
         line_order_.append(row.slug);
     }
 
-    // What the top of the page and the bar show: something running, else what will start by
-    // itself, else what waits for the user, else the failures.
+    // What the top of the page and the bar show: something running, else what the pause of the
+    // queue stopped, which was there, else what will start by itself, else what waits for the
+    // user, else the failures.
     int queued = 0;
     int waiting = 0;
     int paused = 0;
@@ -1384,6 +1385,7 @@ void DownloadsView::rebuild() {
     QString notice; // the first episode's held back by MEGA's quota, for the bar
     QList<const Task*> running_tasks;
     const Task* shown = nullptr;
+    const Task* stopped = nullptr;
     const Task* next = nullptr;
     const Task* held = nullptr;
     const Task* broken = nullptr;
@@ -1425,6 +1427,9 @@ void DownloadsView::rebuild() {
             if (!held) {
                 held = &task;
             }
+            if (!stopped && !queue_running && task.pausedWithAll) {
+                stopped = &task;
+            }
         } else if (task.state == TaskState::Failed) {
             ++failed;
             if (!broken)
@@ -1433,15 +1438,15 @@ void DownloadsView::rebuild() {
     }
     Header header;
     Bar bar;
-    const auto* subject = shown ? shown : next ? next : held ? held : broken;
+    const auto* subject = shown ? shown : stopped ? stopped : next ? next : held ? held : broken;
     const QList<Task>* hero = nullptr; // the episodes of the series on view
     if (subject) {
         hero = &groups[places.value(subject->slug)].tasks;
-        const auto mode = shown                      ? Mode::Active
-                          : (next && !queue_running) ? Mode::Paused
-                          : next                     ? Mode::Waiting
-                          : held                     ? Mode::Paused
-                                                     : Mode::Failed;
+        const auto mode = shown                                 ? Mode::Active
+                          : stopped || (next && !queue_running) ? Mode::Paused
+                          : next                                ? Mode::Waiting
+                          : held                                ? Mode::Paused
+                                                                : Mode::Failed;
         const auto& series_info = info(subject->slug);
         header = {.mode = mode,
                   .slug = subject->slug,
