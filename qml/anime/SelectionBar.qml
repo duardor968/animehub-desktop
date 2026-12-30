@@ -63,10 +63,9 @@ Item {
         }
         Label {
             id: amount
-            height: parent.height
+            anchors.verticalCenter: parent.verticalCenter
             leftPadding: 16
             rightPadding: 16
-            verticalAlignment: Text.AlignVCenter
             text: root.count === 0 ? "Elige episodios" : root.count === 1 ? "1 seleccionado" : Theme.count(root.count) + " seleccionados"
             font.weight: Font.DemiBold
             font.features: ({ "tnum": 1 })

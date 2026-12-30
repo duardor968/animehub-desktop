@@ -82,10 +82,9 @@ Item {
                                                            + Math.ceil(measure.advanceWidth(root.facts.chosen ?? ""))
                                                            + (get.wanted ? get.fullWidth : 0) + more.fullWidth
 
-            height: parent.height
+            anchors.verticalCenter: parent.verticalCenter
             leftPadding: 16
             rightPadding: 16
-            verticalAlignment: Text.AlignVCenter
             text: (brief ? root.facts.animes : root.facts.chosen) ?? ""
             font.weight: Font.DemiBold
             font.features: ({ "tnum": 1 })

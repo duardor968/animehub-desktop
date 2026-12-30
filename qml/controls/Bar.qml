@@ -27,8 +27,9 @@ import QtQuick
 // - What is still missing then is `lacking`. The main one gives it: `width: implicitWidth - bar.lacking`,
 //   and an input, `readonly property real fullWidth: 240; width: fullWidth - bar.lacking`.
 // - A Button is as wide as its text: no other width is counted.
-// - What has no body of its own (Label, CheckBox, a Switch without text) says its padding and
-//   `height: parent.height`.
+// - What has no body of its own (CheckBox, a Switch without text) says its padding and
+//   `height: parent.height`; a Label, its padding and `anchors.verticalCenter: parent.verticalCenter`,
+//   which leaves its text on the line of those of the buttons at any scale.
 // - Between the pieces of a Bar in another there is no line: a name and its SpinBox go so.
 // - The keyboard on a piece that leaves goes to «⋯», and on one that no longer applies, to its neighbour.
 // What cannot be done of all this is told in the log.

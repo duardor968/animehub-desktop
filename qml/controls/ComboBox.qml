@@ -17,6 +17,9 @@ T.ComboBox {
                              implicitContentHeight + topPadding + bottomPadding)
     leftPadding: mirrored ? 38 : 16
     rightPadding: mirrored ? 16 : 38
+    // Its text begins on a whole pixel, as that of a button: those of a bar are on one line at any scale.
+    bottomPadding: Math.ceil(letters.height) % 2
+    FontMetrics { id: letters; font: control.font }
     font.family: Tokens.text
     font.pixelSize: Tokens.bodySize
     font.weight: Font.DemiBold

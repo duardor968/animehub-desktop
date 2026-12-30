@@ -27,8 +27,7 @@ Bar {
     function take() { written?.take() }
 
     component Word: Label {
-        height: parent.height
-        verticalAlignment: Text.AlignVCenter
+        anchors.verticalCenter: parent.verticalCenter
         leftPadding: 7
         rightPadding: 7
         color: Tokens.secondary

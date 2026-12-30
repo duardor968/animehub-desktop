@@ -69,10 +69,9 @@ Item {
                 icon.height: 12
             }
             Label {
-                height: parent.height
+                anchors.verticalCenter: parent.verticalCenter
                 leftPadding: 18
                 rightPadding: 8
-                verticalAlignment: Text.AlignVCenter
                 text: "Paralelas"
                 font.weight: Font.DemiBold
                 Accessible.ignored: true
@@ -85,9 +84,8 @@ Item {
             }
             Label {
                 width: 26
-                height: parent.height
+                anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
                 text: root.settings.maxConcurrent
                 font.weight: Font.DemiBold
                 font.features: ({ "tnum": 1 })

@@ -16,6 +16,8 @@ T.SpinBox {
                              implicitContentHeight + topPadding + bottomPadding)
     leftPadding: 44
     rightPadding: 44
+    bottomPadding: Math.ceil(letters.height) % 2 // as in ComboBox
+    FontMetrics { id: letters; font: control.font }
     font.family: Tokens.text
     font.pixelSize: Tokens.bodySize
     font.weight: Font.DemiBold
