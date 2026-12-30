@@ -283,10 +283,15 @@ class App:
     def until(self, what, test, seconds=30):
         """Waits for what does not come at once: a file, a transfer, the player, an answer."""
         deadline = time.monotonic() + seconds
+        said = []  # what the app says of it is gone long before the end
         self.settle()
         while not test():
+            notice = self.js("typeof toast !== 'undefined' && toast.visible ? toast.text : ''")
+            if notice and notice not in said:
+                said.append(notice)
             if time.monotonic() > deadline:
-                raise Failure(f"it never happened in {seconds} s: {what}")
+                raise Failure(f"it never happened in {seconds} s: {what}\n"
+                              f"notices: {said}\n{self.output()[-1500:]}")  # fmt: skip
             time.sleep(0.1)
             self.settle()
 
