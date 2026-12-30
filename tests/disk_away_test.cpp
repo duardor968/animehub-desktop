@@ -1081,6 +1081,28 @@ private slots:
         QCOMPARE(*app_->library.restore(kBebop, binned->files), 1);
     }
 
+    // Several works to the bin, one of them on a disk with another one in its place: what is
+    // offered is to undo what did go.
+    void whatWentToTheBinIsOfferedBackFirst() {
+        QSignalSpy replaced(&app_->library, &library::LibraryService::replaced);
+        const auto here = f_.root->filePath(u"here.mp4"_s);
+        FakeTransferEngine::writeBytes(here, "video");
+        QVERIFY(f_.library->removeEpisodeFile(kDandadan, 1, pathOf(kDandadan, 1)));
+        QVERIFY(f_.library->setEpisodeFile(kDandadan, 1, here, 5));
+        disk_->unplug(u"another disk"_s);
+        using Works = QList<library::LibraryService::Numbers>;
+        for (const auto& works :
+             {Works{{kBebop, {1}}, {kDandadan, {1}}}, Works{{kDandadan, {1}}, {kBebop, {1}}}}) {
+            const auto trashed = app_->library.trashFiles(works);
+            const auto& moved = trashed.at(works.first().first == kDandadan ? 0 : 1);
+            QVERIFY(moved && moved->count == 1);
+            QCOMPARE(replaced.size(), 0);
+            QCOMPARE(app_->library.restore(kDandadan, moved->files), 1);
+        }
+        QVERIFY(app_->library.trashFiles({{kBebop, {1}}, {kBebop, {2}}}).first());
+        QCOMPARE(replaced.size(), 1); // once for all of them
+    }
+
     // The same by the system's own answers: a disk, a copy of it with one video less, nothing, a
     // file system in memory, and the system's disk take turns at one place.
     void realDisksTakeTurns() {

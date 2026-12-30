@@ -69,6 +69,7 @@ struct Trashed {
     int failed = 0;
     std::map<Kept, int> kept;
     QList<TrashedFile> files;
+    QString replaced; // one kept because another disk has the place of its own
 };
 
 // How many files and episodes they are: a file with several episodes is there once for each.
@@ -405,6 +406,9 @@ private:
     Stored<Trashed> trash(const QString& slug,
                           const std::function<bool(const EpisodeRecord&)>& chosen,
                           bool skip_shared = false);
+    // Offers the disk that has the place of one of theirs, unless something of `all` did move:
+    // then what is offered is to take that back.
+    void offerDisk(const QList<Stored<Trashed>>& all);
     // `beside`: what the same action has put in the bin already.
     Stored<Trashed> trash(const QString& slug, const NameSakes& name_sakes, qint64 beside,
                           const std::function<bool(const EpisodeRecord&)>& chosen,

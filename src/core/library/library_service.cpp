@@ -550,7 +550,21 @@ QList<Stored<Trashed>> LibraryService::trashFiles(const QList<Numbers>& works) {
         }));
         beside += all.last() ? all.last()->bytes : 0;
     }
+    offerDisk(all);
     return all;
+}
+
+void LibraryService::offerDisk(const QList<Stored<Trashed>>& all) {
+    QString at;
+    for (const auto& trashed : all) {
+        if (trashed && trashed->count > 0) {
+            return;
+        }
+        at = trashed && at.isEmpty() ? trashed->replaced : at;
+    }
+    if (!at.isEmpty()) {
+        emit replaced(at);
+    }
 }
 
 Stored<Trashed> LibraryService::trash(const QString& slug,
@@ -559,7 +573,9 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
     const auto stored = repository_.storedFiles();
     if (!stored)
         return std::unexpected(stored.error());
-    return trash(slug, NameSakes(*stored), 0, chosen, skip_shared);
+    auto trashed = trash(slug, NameSakes(*stored), 0, chosen, skip_shared);
+    offerDisk({trashed});
+    return trashed;
 }
 
 Stored<Trashed> LibraryService::trash(const QString& slug, const NameSakes& name_sakes,
@@ -617,7 +633,6 @@ Stored<Trashed> LibraryService::trash(const QString& slug, const NameSakes& name
     if (!protected_paths.isEmpty()) {
         trashed.kept[Kept::Shared] = static_cast<int>(protected_paths.size());
     }
-    QString replaced_at;
     std::optional<storage::StorageError> error;
     bool touched = false;
     for (const auto& episode : *episodes) {
@@ -636,7 +651,8 @@ Stored<Trashed> LibraryService::trash(const QString& slug, const NameSakes& name
                 if (state != FileState::Lost) {
                     ++trashed.failed;
                     ++trashed.kept[keptOn(state)];
-                    replaced_at = state == FileState::Replaced ? location.path : replaced_at;
+                    trashed.replaced =
+                        state == FileState::Replaced ? location.path : trashed.replaced;
                 }
                 continue;
             }
@@ -682,9 +698,6 @@ Stored<Trashed> LibraryService::trash(const QString& slug, const NameSakes& name
     }
     if (touched) {
         emit animeChanged(slug);
-    }
-    if (trashed.count == 0 && !replaced_at.isEmpty()) { // else its undo is what is offered
-        emit replaced(replaced_at);
     }
     if (error) {
         return std::unexpected(*error);
