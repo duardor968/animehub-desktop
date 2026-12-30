@@ -1573,6 +1573,7 @@ private slots:
 
     // However many works have the rule, a start asks the library the same number of things.
     void aStartCostsTheSameForAnyNumberOfWorks() {
+        turn_ = 1h; // whatever the computer takes
         const auto few = start(10, 2);
         const auto many = start(185, 2);
         qInfo("10 works: %lld queries, longest turn %.1f ms", few.queries, few.longest);

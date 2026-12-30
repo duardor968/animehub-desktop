@@ -408,6 +408,7 @@ def downloads_steady(app):
         app.js(f"app.downloads.forceTask({one})")
     app.until("the three go on", lambda: len(line_of(app, "También descargando")) == 2)
     first, following = line_of(app, "También descargando")
+    time.sleep(0.6)  # as long as a press is lost after a series comes
     x, y, width, height = app.find(f"Pausar, {first}")[0]["box"]
     app.step(at=[x + width / 2, y + height / 2], ms=200)
     app.step(button="down")
