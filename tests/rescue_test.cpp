@@ -41,12 +41,19 @@ QStringList buttons(const QWidget& dialog) {
     return names;
 }
 
+// A button is about to be pressed: until it is, the dialog on view is that of the step before.
+bool pressing = false;
+
 Step press(const QString& name) {
     return [name](QWidget& dialog) {
         for (auto* button : dialog.findChildren<QAbstractButton*>()) {
             if (button->text() == name) {
                 // Out of here: what it opens runs until it is closed, and its steps come after.
-                QTimer::singleShot(0, button, &QAbstractButton::click);
+                pressing = true;
+                QTimer::singleShot(0, button, [button] {
+                    pressing = false;
+                    button->click();
+                });
                 return;
             }
         }
@@ -107,7 +114,7 @@ class RescueTest final : public QObject {
         QTimer pace;
         connect(&pace, &QTimer::timeout, this, [&] {
             auto* dialog = QApplication::activeModalWidget();
-            if (dialog == nullptr)
+            if (dialog == nullptr || pressing)
                 return;
             if (steps.isEmpty()) {
                 const auto came = words(*dialog);
@@ -128,6 +135,7 @@ private slots:
         QVERIFY(temp_->isValid());
         data_ = temp_->filePath(u"data"_s);
         fill(data_, 1);
+        pressing = false;
     }
 
     // Nothing is wrong with the file: only the reason, whatever copies there are.
