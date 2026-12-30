@@ -671,7 +671,11 @@ void DownloadManager::forceTask(qint64 id) {
 }
 
 void DownloadManager::forceSeries(const QString& slug) {
-    forceBatch(idsOf({slug}));
+    forceSeries(QStringList{slug});
+}
+
+void DownloadManager::forceSeries(const QStringList& slugs) {
+    forceBatch(idsOf(slugs));
     pump();
 }
 
@@ -3637,7 +3641,11 @@ void DownloadManager::planAgain(Plan& plan, qint64 id, bool resume, TaskOrigin o
 }
 
 void DownloadManager::retryWaiting(const QString& slug) {
-    auto ids = idsOf({slug});
+    retryWaiting(QStringList{slug});
+}
+
+void DownloadManager::retryWaiting(const QStringList& slugs) {
+    auto ids = idsOf(slugs);
     ids.removeIf([this](qint64 id) { return tasks_.value(id).state != TaskState::Waiting; });
     retryAll(ids);
 }

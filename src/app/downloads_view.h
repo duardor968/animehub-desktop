@@ -397,13 +397,19 @@ public:
     void pauseSeries(const QStringList& slugs);
     void resumeSeries(const QStringList& slugs);
     void retryFailed(const QStringList& slugs);
+    void retryWaiting(const QStringList& slugs);
+    void forceSeries(const QStringList& slugs);
     void moveToLater(const QStringList& slugs);
     [[nodiscard]] bool canMove(const QStringList& slugs, Move end) const;
     void move(const QStringList& slugs, Move end);
-    // Those of these episodes that are not finished, as cancelSeries().
-    void cancelEpisodes(const QList<qint64>& ids);
-    void forgetSeries(const QStringList& slugs);
-    void trashSeries(const QStringList& slugs);
+    // Those of these episodes that are still in line, as cancelSeries(), or still finished, as
+    // forgetSeries() and trashSeries(). After a question, what it was about, whatever came to the
+    // series meanwhile: unfinishedOf() or finishedOf() then.
+    Q_INVOKABLE void cancelEpisodes(const QList<qint64>& ids);
+    Q_INVOKABLE void forgetEpisodes(const QList<qint64>& ids);
+    Q_INVOKABLE void trashEpisodes(const QList<qint64>& ids);
+    [[nodiscard]] Q_INVOKABLE QList<qint64> unfinishedOf(const QString& slug) const;
+    [[nodiscard]] Q_INVOKABLE QList<qint64> finishedOf(const QString& slug) const;
     // The series' unfinished episodes leave the list at once, with one notice and its undo: their
     // partial files go once the undo is no longer offered. The removals below are the same.
     Q_INVOKABLE void cancelSeries(const QString& slug);
@@ -586,8 +592,8 @@ private:
     void closeOffer(bool never);
 
     void remove(const QList<qint64>& ids);
+    [[nodiscard]] QList<downloads::Task> takeOut(const QList<qint64>& ids);
     void putBack(const QList<downloads::Task>& tasks);
-    [[nodiscard]] QList<qint64> finishedOf(const QStringList& slugs) const;
     void sayMissingInBin(qsizetype missing);
     // Says what went to the bin once the person is looking.
     void tellBinned();

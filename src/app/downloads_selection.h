@@ -26,9 +26,11 @@ class DownloadsSelection : public QObject {
     // goes.
     Q_PROPERTY(Section section READ section NOTIFY chosenChanged FINAL)
     Q_PROPERTY(QString text READ text NOTIFY factsChanged FINAL) // "3 animes"
-    // Nothing else of the section is on view.
+    // Nothing else goes with "Seleccionar todo".
     Q_PROPERTY(bool everything READ everything NOTIFY factsChanged FINAL)
     Q_PROPERTY(bool canPause READ canPause NOTIFY factsChanged FINAL)
+    Q_PROPERTY(bool canRetryNow READ canRetryNow NOTIFY factsChanged FINAL)
+    Q_PROPERTY(bool canForce READ canForce NOTIFY factsChanged FINAL)
     Q_PROPERTY(bool canMoveFirst READ canMoveFirst NOTIFY factsChanged FINAL)
     Q_PROPERTY(bool canMoveLast READ canMoveLast NOTIFY factsChanged FINAL)
     Q_PROPERTY(bool canMoveToLater READ canMoveToLater NOTIFY factsChanged FINAL)
@@ -78,6 +80,12 @@ public:
     [[nodiscard]] bool canPause() const {
         return facts_.canPause;
     }
+    [[nodiscard]] bool canRetryNow() const {
+        return facts_.canRetryNow;
+    }
+    [[nodiscard]] bool canForce() const {
+        return facts_.canForce;
+    }
     [[nodiscard]] bool canMoveFirst() const {
         return facts_.canMoveFirst;
     }
@@ -106,19 +114,25 @@ public:
     // of what was chosen in the one before.
     Q_INVOKABLE void choose(animehub::app::DownloadsSelection::Section section, const QString& slug,
                             bool extend = false);
-    Q_INVOKABLE void chooseAll(animehub::app::DownloadsSelection::Section section);
+    // All under the heading of `part`, or of the last one chosen, besides what is chosen of its
+    // section. The one on top has no heading: it goes with those that come after it.
+    Q_INVOKABLE void chooseAll(animehub::app::DownloadSeriesModel* part = nullptr);
     Q_INVOKABLE void clear();
+    // The videos there are of all of them.
+    [[nodiscard]] Q_INVOKABLE QList<QUrl> files() const;
     // The rows of `part` are not on view, or are again.
     Q_INVOKABLE void fold(animehub::app::DownloadSeriesModel* part, bool folded);
 
     Q_INVOKABLE void act(); // the main action
     Q_INVOKABLE void pause();
     Q_INVOKABLE void retry();
+    Q_INVOKABLE void retryNow();
+    Q_INVOKABLE void force();
     Q_INVOKABLE void moveFirst();
     Q_INVOKABLE void moveLast();
     Q_INVOKABLE void moveToLater();
     // Asks first, once for all of them, when something downloaded is lost or stays on disk:
-    // confirmRemoval() goes on with what the question said, whatever is chosen by then.
+    // confirmRemoval() goes on with what the question said and is still there, whatever came since.
     Q_INVOKABLE void remove();
     // With `bin`, the videos of the finished ones go to the bin too.
     Q_INVOKABLE void confirmRemoval(bool bin = false);
@@ -133,6 +147,8 @@ private:
         QString text;
         bool everything = false;
         bool canPause = false;
+        bool canRetryNow = false;
+        bool canForce = false;
         bool canMoveFirst = false;
         bool canMoveLast = false;
         bool canMoveToLater = false;
@@ -146,12 +162,13 @@ private:
     // What taking them out comes to.
     struct Removal {
         Section section = Section::None;
-        QStringList slugs;
-        QList<qint64> unfinished;
+        using Episode = std::pair<QString, qint64>; // its series and its task
+        QList<Episode> unfinished;
+        QList<Episode> finished;
+        int running = 0; // of those unfinished
         qint64 lostBytes = 0;
         int lost = 0;     // episodes
         QString lostName; // of the first of those
-        int whole = 0;
         int files = 0;
         qint64 fileBytes = 0;
         QString title; // of the only one
@@ -161,11 +178,19 @@ private:
         }
     };
 
+    using Rows = QList<const DownloadSeriesRow*>;
+
     void follow(DownloadSeriesModel* part);
     // In the order they are seen.
-    [[nodiscard]] QList<const DownloadSeriesRow*> onView(Section section) const;
-    [[nodiscard]] QList<const DownloadSeriesRow*> chosenRows() const;
-    [[nodiscard]] QStringList slugs() const;
+    [[nodiscard]] QList<DownloadSeriesModel*> partsOf(Section section) const;
+    [[nodiscard]] Rows onView(const QList<DownloadSeriesModel*>& parts) const;
+    [[nodiscard]] Rows onView(Section section) const;
+    [[nodiscard]] Rows chosenRows() const;
+    // Of the chosen ones, all or those that say yes.
+    [[nodiscard]] QStringList slugs(bool DownloadSeriesRow::* says = nullptr) const;
+    // Where the last one was chosen.
+    [[nodiscard]] DownloadSeriesModel* here() const;
+    [[nodiscard]] Rows allWith(DownloadSeriesModel* part) const;
     void set(Section section, QSet<QString> chosen);
     void refreshLater();
     void refresh();

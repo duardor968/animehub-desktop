@@ -219,11 +219,13 @@ public:
     void pauseSeries(const QStringList& slugs);
     void resumeSeries(const QStringList& slugs);
     void retryFailed(const QStringList& slugs);
+    void forceSeries(const QStringList& slugs);
     // "Reintentar ahora": what waits tries again without waiting for its time. A retry of what
     // waits for MEGA's quota (retry(), retryFailed() as well) lifts it, since the user may have
     // changed IP: every episode waiting for MEGA goes, and if MEGA still refuses they wait again
     // until the time it gives.
     void retryWaiting(const QString& slug);
+    void retryWaiting(const QStringList& slugs);
     // Every task not finished; partial files go.
     void cancelSeries(const QString& slug);
     // New order of the series in the queue; series left out follow in their current order.

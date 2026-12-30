@@ -29,44 +29,73 @@ void DownloadsSelection::follow(DownloadSeriesModel* part) {
     connect(part, &DownloadSeriesModel::dataChanged, this, &DownloadsSelection::refreshLater);
 }
 
-QList<const DownloadSeriesRow*> DownloadsSelection::onView(Section section) const {
-    QList<const DownloadSeriesRow*> rows;
-    const auto add = [&](const DownloadSeriesModel* part) {
-        if (!folded_.contains(part)) {
-            std::ranges::transform(part->rows(), std::back_inserter(rows),
-                                   [](const DownloadSeriesRow& row) { return &row; });
-        }
-    };
+QList<DownloadSeriesModel*> DownloadsSelection::partsOf(Section section) const {
     switch (section) {
     case Section::None:
         break;
     case Section::Line:
-        add(downloads_->current());
-        add(downloads_->active());
-        add(downloads_->queue());
-        break;
+        return {downloads_->current(), downloads_->active(), downloads_->queue()};
     case Section::Later:
-        add(later_->series());
-        break;
+        return {later_->series()};
     case Section::Completed:
-        add(downloads_->completed());
-        break;
+        return {downloads_->completed()};
+    }
+    return {};
+}
+
+DownloadsSelection::Rows
+DownloadsSelection::onView(const QList<DownloadSeriesModel*>& parts) const {
+    Rows rows;
+    for (const auto* part : parts) {
+        if (!folded_.contains(part)) {
+            std::ranges::transform(part->rows(), std::back_inserter(rows),
+                                   [](const DownloadSeriesRow& row) { return &row; });
+        }
     }
     return rows;
 }
 
-QList<const DownloadSeriesRow*> DownloadsSelection::chosenRows() const {
+DownloadsSelection::Rows DownloadsSelection::onView(Section section) const {
+    return onView(partsOf(section));
+}
+
+DownloadsSelection::Rows DownloadsSelection::chosenRows() const {
     auto rows = onView(section_);
     rows.removeIf([this](const DownloadSeriesRow* row) { return !chosen_.contains(row->slug); });
     return rows;
 }
 
-QStringList DownloadsSelection::slugs() const {
+QStringList DownloadsSelection::slugs(bool DownloadSeriesRow::* says) const {
     QStringList slugs;
     for (const auto* row : chosenRows()) {
-        slugs.append(row->slug);
+        if (says == nullptr || row->*says) {
+            slugs.append(row->slug);
+        }
     }
     return slugs;
+}
+
+DownloadSeriesModel* DownloadsSelection::here() const {
+    const auto parts = partsOf(section_);
+    const auto last = std::ranges::find_if(
+        parts, [this](const DownloadSeriesModel* part) { return part->row(from_) != nullptr; });
+    if (last != parts.end()) {
+        return *last;
+    }
+    const auto some = std::ranges::find_if(parts, [this](const DownloadSeriesModel* part) {
+        return std::ranges::any_of(part->rows(),
+                                   [this](const auto& row) { return chosen_.contains(row.slug); });
+    });
+    return some == parts.end() ? nullptr : *some;
+}
+
+DownloadsSelection::Rows DownloadsSelection::allWith(DownloadSeriesModel* part) const {
+    auto rows = onView({part});
+    if (part == downloads_->current()) {
+        const auto others = onView({downloads_->active()});
+        rows += others.isEmpty() ? onView({downloads_->queue()}) : others;
+    }
+    return rows;
 }
 
 bool DownloadsSelection::holds(Section section, const QString& slug) const {
@@ -97,19 +126,37 @@ void DownloadsSelection::choose(Section section, const QString& slug, bool exten
     set(section, std::move(next));
 }
 
-void DownloadsSelection::chooseAll(Section section) {
-    QSet<QString> all;
-    for (const auto* row : onView(section)) {
+void DownloadsSelection::chooseAll(DownloadSeriesModel* part) {
+    if (part == nullptr) {
+        part = here();
+    }
+    const auto rows = part ? allWith(part) : Rows();
+    if (rows.isEmpty()) {
+        return;
+    }
+    const auto section = part == later_->series()          ? Section::Later
+                         : part == downloads_->completed() ? Section::Completed
+                                                           : Section::Line;
+    auto all = section == section_ ? chosen_ : QSet<QString>();
+    for (const auto* row : rows) {
         all.insert(row->slug);
     }
-    if (all.isEmpty()) {
-        return;
+    if (part->row(from_) == nullptr) {
+        from_ = rows.first()->slug;
     }
     set(section, std::move(all));
 }
 
 void DownloadsSelection::clear() {
     set(section_, {});
+}
+
+QList<QUrl> DownloadsSelection::files() const {
+    QList<QUrl> files;
+    for (const auto& slug : slugs()) {
+        files += downloads_->files(slug);
+    }
+    return files;
 }
 
 void DownloadsSelection::fold(DownloadSeriesModel* part, bool folded) {
@@ -124,6 +171,7 @@ void DownloadsSelection::fold(DownloadSeriesModel* part, bool folded) {
 
 void DownloadsSelection::set(Section section, QSet<QString> chosen) {
     if (section == section_ && chosen == chosen_) {
+        readFacts(); // what goes with the last one may be other
         return;
     }
     section_ = section;
@@ -156,8 +204,12 @@ void DownloadsSelection::readFacts() {
     const auto rows = chosenRows();
     const auto slugs = this->slugs();
     const auto any = [&rows](auto what) { return std::ranges::any_of(rows, what); };
+    auto* part = here();
     Facts facts{.text = display::animes(count()),
-                .everything = rows.size() == onView(section_).size()};
+                .everything =
+                    part != nullptr && std::ranges::all_of(allWith(part), [this](const auto* row) {
+                        return chosen_.contains(row->slug);
+                    })};
     const auto taken = removal();
     switch (section_) {
     case Section::None:
@@ -165,6 +217,8 @@ void DownloadsSelection::readFacts() {
     case Section::Line: {
         using Move = DownloadsView::Move;
         facts.canPause = any(&DownloadSeriesRow::canPause);
+        facts.canRetryNow = any(&DownloadSeriesRow::canRetryNow);
+        facts.canForce = any(&DownloadSeriesRow::hasForceable);
         facts.canMoveFirst = downloads_->canMove(slugs, Move::First);
         facts.canMoveLast = downloads_->canMove(slugs, Move::Last);
         facts.canMoveToLater = any(&DownloadSeriesRow::canMoveToLater);
@@ -215,7 +269,7 @@ void DownloadsSelection::act() {
     case Main::Nothing:
         break;
     case Main::Resume:
-        downloads_->resumeSeries(slugs());
+        downloads_->resumeSeries(slugs(&DownloadSeriesRow::canResume));
         break;
     case Main::Retry:
         retry();
@@ -229,20 +283,22 @@ void DownloadsSelection::act() {
     }
 }
 
+// Of the series whose own menu offers it, here and in what follows: the queue in pause already
+// holds the others, and what waits in one with nothing failed goes on waiting.
 void DownloadsSelection::pause() {
-    downloads_->pauseSeries(slugs());
+    downloads_->pauseSeries(slugs(&DownloadSeriesRow::canPause));
 }
 
-// Only of the series that have a failed one, as in their own menus: what waits in the others goes
-// on waiting.
 void DownloadsSelection::retry() {
-    QStringList failed;
-    for (const auto* row : chosenRows()) {
-        if (row->canRetry) {
-            failed.append(row->slug);
-        }
-    }
-    downloads_->retryFailed(failed);
+    downloads_->retryFailed(slugs(&DownloadSeriesRow::canRetry));
+}
+
+void DownloadsSelection::retryNow() {
+    downloads_->retryWaiting(slugs(&DownloadSeriesRow::canRetryNow));
+}
+
+void DownloadsSelection::force() {
+    downloads_->forceSeries(slugs(&DownloadSeriesRow::hasForceable));
 }
 
 void DownloadsSelection::moveFirst() {
@@ -261,15 +317,15 @@ DownloadsSelection::Removal DownloadsSelection::removal() const {
     Removal removal{.section = section_};
     const auto rows = chosenRows();
     for (const auto* row : rows) {
-        removal.slugs.append(row->slug);
         removal.files += row->filesOnDisk;
         removal.fileBytes += row->diskBytes;
         for (const auto& episode : row->episodes) {
             if (episode.stateGroup == u"completed") {
-                ++removal.whole;
+                removal.finished.append({row->slug, episode.id});
                 continue;
             }
-            removal.unfinished.append(episode.id);
+            removal.unfinished.append({row->slug, episode.id});
+            removal.running += episode.stateGroup == u"running" ? 1 : 0;
             if (episode.partialBytes > 0) {
                 removal.lostBytes += episode.partialBytes;
                 if (removal.lost++ == 0) {
@@ -285,14 +341,14 @@ DownloadsSelection::Removal DownloadsSelection::removal() const {
 }
 
 void DownloadsSelection::remove() {
-    asked_ = removal();
-    if (asked_.slugs.isEmpty()) {
+    if (chosen_.isEmpty()) {
         return;
     }
     if (section_ == Section::Later) {
-        later_->remove(asked_.slugs);
+        later_->remove(slugs());
         return;
     }
+    asked_ = removal();
     if (!asked_.asks()) {
         confirmRemoval();
         return;
@@ -300,10 +356,17 @@ void DownloadsSelection::remove() {
     if (section_ == Section::Line) {
         const auto what = QStringLiteral("Cancelar ") +
                           display::episodes(static_cast<int>(asked_.unfinished.size()));
-        emit removalAsked(
-            QStringLiteral("¿") + what + QStringLiteral(" de ") + asked_.title + QLatin1Char('?'),
-            display::lostWithCancel(asked_.lostBytes, asked_.lost, asked_.lostName, asked_.whole),
-            what);
+        auto detail = display::lostWithCancel(asked_.lostBytes, asked_.lost, asked_.lostName,
+                                              static_cast<int>(asked_.finished.size()));
+        // Of several, the ones that download may be out of sight.
+        if (count() > 1 && asked_.running > 0) {
+            detail += QLatin1Char(' ') + display::episodes(asked_.running) +
+                      (asked_.running == 1 ? QStringLiteral(" se está descargando ahora.")
+                                           : QStringLiteral(" se están descargando ahora."));
+        }
+        emit removalAsked(QStringLiteral("¿") + what + QStringLiteral(" de ") + asked_.title +
+                              QLatin1Char('?'),
+                          detail, what);
     } else {
         emit removalAsked(QStringLiteral("¿Quitar ") + asked_.title +
                               QStringLiteral(" de Descargas?"),
@@ -315,13 +378,23 @@ void DownloadsSelection::remove() {
 
 void DownloadsSelection::confirmRemoval(bool bin) {
     const auto asked = std::exchange(asked_, {});
+    // A series that left its section meanwhile, though it came back, is not what was asked about.
+    const auto still = [this, &asked](const QList<Removal::Episode>& episodes) {
+        QList<qint64> ids;
+        for (const auto& [slug, id] : episodes) {
+            if (holds(asked.section, slug)) {
+                ids.append(id);
+            }
+        }
+        return ids;
+    };
     if (asked.section == Section::Line) {
-        downloads_->cancelEpisodes(asked.unfinished);
+        downloads_->cancelEpisodes(still(asked.unfinished));
     } else if (asked.section == Section::Completed) {
         if (bin) {
-            downloads_->trashSeries(asked.slugs);
+            downloads_->trashEpisodes(still(asked.finished));
         } else {
-            downloads_->forgetSeries(asked.slugs);
+            downloads_->forgetEpisodes(still(asked.finished));
         }
     }
 }

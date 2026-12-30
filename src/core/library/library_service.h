@@ -185,6 +185,10 @@ public:
     // lose their path; those a program has open stay, and count as failed.
     Stored<Trashed> trashWatched(const QString& slug, const QList<double>& keep = {});
     Stored<Trashed> trashFiles(const QString& slug, const QList<double>& numbers);
+    // Those of several works in one action, each with what became of it: what fails in one stops no
+    // other, and the bin has to hold all of them at once.
+    using Numbers = std::pair<QString, QList<double>>; // of a work
+    QList<Stored<Trashed>> trashFiles(const QList<Numbers>& works);
     // Brings trashed files back to their episodes; says how many came back.
     Stored<int> restore(const QString& slug, const QList<TrashedFile>& files);
 
@@ -388,6 +392,10 @@ private:
     bool setAbsent(const FileStates& absent);
     void forgetAbsence(const QString& path);
     Stored<Trashed> trash(const QString& slug,
+                          const std::function<bool(const EpisodeRecord&)>& chosen,
+                          bool skip_shared = false);
+    // `beside`: what the same action has put in the bin already.
+    Stored<Trashed> trash(const QString& slug, const NameSakes& name_sakes, qint64 beside,
                           const std::function<bool(const EpisodeRecord&)>& chosen,
                           bool skip_shared = false);
 

@@ -535,7 +535,35 @@ Stored<Trashed> LibraryService::trashFiles(const QString& slug, const QList<doub
     });
 }
 
+QList<Stored<Trashed>> LibraryService::trashFiles(const QList<Numbers>& works) {
+    QList<Stored<Trashed>> all;
+    const auto stored = repository_.storedFiles();
+    if (!stored) {
+        all.resize(works.size(), std::unexpected(stored.error()));
+        return all;
+    }
+    const NameSakes name_sakes(*stored);
+    qint64 beside = 0;
+    for (const auto& [slug, numbers] : works) {
+        all.append(trash(slug, name_sakes, beside, [&numbers](const EpisodeRecord& episode) {
+            return numbers.contains(episode.number);
+        }));
+        beside += all.last() ? all.last()->bytes : 0;
+    }
+    return all;
+}
+
 Stored<Trashed> LibraryService::trash(const QString& slug,
+                                      const std::function<bool(const EpisodeRecord&)>& chosen,
+                                      bool skip_shared) {
+    const auto stored = repository_.storedFiles();
+    if (!stored)
+        return std::unexpected(stored.error());
+    return trash(slug, NameSakes(*stored), 0, chosen, skip_shared);
+}
+
+Stored<Trashed> LibraryService::trash(const QString& slug, const NameSakes& name_sakes,
+                                      qint64 beside,
                                       const std::function<bool(const EpisodeRecord&)>& chosen,
                                       bool skip_shared) {
     const auto episodes = repository_.episodes(slug);
@@ -546,10 +574,6 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
     // several episodes or works, and the selection must cover every one of its mappings.
     QSet<QString> protected_paths;
     QSet<QString> checked_paths;
-    const auto stored = repository_.storedFiles();
-    if (!stored)
-        return std::unexpected(stored.error());
-    const NameSakes name_sakes(*stored);
     for (const auto& episode : *episodes) {
         if (!chosen(episode))
             continue;
@@ -625,7 +649,7 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
             }
             if (state == FileState::Here) {
                 const auto size = file.size();
-                const auto trash_path = disk_.toBin(location.path, trashed.bytes);
+                const auto trash_path = disk_.toBin(location.path, beside + trashed.bytes);
                 if (!trash_path) {
                     ++trashed.failed;
                     ++trashed.kept[trash_path.error()];

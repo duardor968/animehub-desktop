@@ -42,7 +42,8 @@ struct World {
     // Everything told, and the questions asked.
     QStringList told;
     QList<QStringList> asked;
-    int completed = 0; // one after another
+    int completed = 0;    // one after another
+    QList<qint64> beside; // of each file sent to the bin, what went before it in the same action
 
     void init() {
         QGuiApplication::styleHints()->setMouseDoubleClickInterval(0); // each press is its own
@@ -52,7 +53,8 @@ struct World {
         service = std::make_unique<library::LibraryService>(
             *f.library, *f.api, nullptr,
             [this](const QString& path,
-                   qint64 /*beside*/) -> std::expected<QString, platform::TrashProblem> {
+                   qint64 before) -> std::expected<QString, platform::TrashProblem> {
+                beside.append(before);
                 const auto kept =
                     f.root->filePath(QStringLiteral("bin-") + QFileInfo(path).fileName());
                 if (path.contains(QStringLiteral("stuck")) || !QFile::rename(path, kept)) {
@@ -269,22 +271,29 @@ private slots:
     void allAtOnceIsOneByOne_data() {
         QTest::addColumn<QString>("action");
         QTest::addColumn<int>("chosen");
+        QTest::addColumn<bool>("queueRuns");
         for (const auto* action :
-             {"pause", "resume", "retry", "first", "last", "later", "cancel"}) {
+             {"pause", "resume", "retry", "now", "force", "first", "last", "later", "cancel"}) {
             for (const int chosen : {1, 2, 7, 40}) {
-                QTest::addRow("%s-%d", action, chosen) << QString::fromLatin1(action) << chosen;
+                for (const bool runs : {true, false}) {
+                    QTest::addRow("%s-%d%s", action, chosen, runs ? "" : "-queue-paused")
+                        << QString::fromLatin1(action) << chosen << runs;
+                }
             }
         }
     }
     void allAtOnceIsOneByOne() {
         QFETCH(const QString, action);
         QFETCH(const int, chosen);
+        QFETCH(const bool, queueRuns);
         World one;
         World all;
         for (auto* world : {&one, &all}) {
             world->init();
             world->fill(40);
             world->open();
+            world->f.manager->setQueueRunning(queueRuns);
+            QTRY_COMPARE(world->view->queueRunning(), queueRuns);
         }
         QCOMPARE(all.queue(), one.queue());
         QStringList slugs;
@@ -327,6 +336,10 @@ private slots:
                 one.view->resumeSeries(slug);
             } else if (action == u"retry" && now.canRetry) {
                 one.view->retryFailed(slug);
+            } else if (action == u"now" && now.canRetryNow) {
+                one.view->retryWaiting(slug);
+            } else if (action == u"force" && now.hasForceable) {
+                one.view->forceSeries(slug);
             } else if (action == u"first") {
                 one.view->move(slug, DownloadsView::Move::First);
             } else if (action == u"last") {
@@ -357,6 +370,12 @@ private slots:
             QCOMPARE(selection.mainAction() == Main::Retry || !selection.retryText().isEmpty(),
                      applies);
             QCOMPARE(all.writes([&] { all.selection->retry(); }), applies ? 1 : 0);
+        } else if (action == u"now") {
+            QCOMPARE(selection.canRetryNow(), applies);
+            QCOMPARE(all.writes([&] { all.selection->retryNow(); }), applies ? 1 : 0);
+        } else if (action == u"force") {
+            QCOMPARE(selection.canForce(), applies);
+            QCOMPARE(all.writes([&] { all.selection->force(); }), applies ? 1 : 0);
         } else if (action == u"first" || action == u"last") {
             const bool first = action == u"first";
             const bool moves = one.queue() != before;
@@ -377,11 +396,20 @@ private slots:
                 QCOMPARE(all.queue(), before); // nothing before the answer
                 QCOMPARE(all.writes([&] { all.selection->confirmRemoval(); }), 1);
             }
+            // As the question: of one, what leaves; of several, how many they are.
             QCOMPARE(all.told,
-                     QStringList(leave == 1 ? QStringLiteral("Descarga quitada")
-                                            : QStringLiteral("%1 descargas quitadas").arg(leave)));
+                     QStringList(chosen > 1 ? QStringLiteral("%1 animes quitados").arg(chosen)
+                                 : leave == 1
+                                     ? QStringLiteral("Descarga quitada")
+                                     : QStringLiteral("%1 descargas quitadas").arg(leave)));
         }
         QCOMPARE(all.queue(), one.queue());
+        if (action == u"pause" && !queueRuns) { // and what the queue goes on with is the same
+            for (auto* world : {&one, &all}) {
+                world->f.manager->setQueueRunning(true);
+            }
+            QCOMPARE(all.queue(), one.queue());
+        }
 
         // And one step back, whatever they were; JDownloader lets go of its own.
         if (action == u"later") {
@@ -446,17 +474,46 @@ private slots:
         QVERIFY(selection.everything());
         selection.choose(Section::Completed, QStringLiteral("nobody"));
         QCOMPARE(selection.count(), 2); // not there: nothing changes
-        selection.chooseAll(Section::Completed);
+        selection.chooseAll(world.view->completed());
         QCOMPARE(chosen(Section::Completed), QStringList{QStringLiteral("done")});
 
-        // Folded away, they are not there to be chosen.
-        selection.chooseAll(Section::Line);
+        // All, of where one is: under one heading, and with the one on top those that follow it.
+        auto* queue = world.view->queue();
+        selection.choose(Section::Line, nameOf(2));
+        QVERIFY(!selection.everything());
+        selection.chooseAll();
+        QCOMPARE(selection.count(), 7);
+        QVERIFY(!selection.holds(Section::Line, nameOf(5)));
+        QVERIFY(selection.everything());
+        selection.choose(Section::Line, nameOf(5));
         QCOMPARE(selection.count(), 8);
-        selection.fold(world.view->queue(), true);
+        selection.choose(Section::Line, nameOf(2));
+        QVERIFY(!selection.everything());
+        selection.chooseAll(queue); // with the one on top, which was chosen
+        QCOMPARE(selection.count(), 8);
+        QVERIFY(selection.everything());
+        selection.clear();
+        selection.choose(Section::Line, nameOf(5));
+        QVERIFY(!selection.everything());
+        selection.chooseAll();
+        QCOMPARE(selection.count(), 8);
+        // From there on, a span starts in it.
+        selection.clear();
+        selection.chooseAll(world.later->series());
+        selection.chooseAll(queue);
+        QCOMPARE(chosen(Section::Later), QStringList());
+        selection.choose(Section::Line, nameOf(2), true);
+        QCOMPARE(selection.count(), 7);
+
+        // Folded away, they are not there to be chosen.
+        selection.choose(Section::Line, nameOf(5));
+        selection.fold(queue, true);
         QCOMPARE(chosen(Section::Line), QStringList{nameOf(5)});
-        selection.chooseAll(Section::Line);
+        QVERIFY(selection.everything());
+        selection.chooseAll();
+        selection.chooseAll(queue);
         QCOMPARE(selection.count(), 1);
-        selection.fold(world.view->queue(), false);
+        selection.fold(queue, false);
         QCOMPARE(selection.count(), 1);
 
         // Let go of, the bar still says what it said, for as long as it takes to go.
@@ -546,7 +603,8 @@ private slots:
         QCOMPARE(world.order(),
                  (QStringList{nameOf(0), nameOf(1), nameOf(3), nameOf(5), nameOf(2), nameOf(4)}));
         QTRY_VERIFY(!selection.canMoveLast() && selection.canMoveFirst());
-        selection.chooseAll(Section::Line);
+        selection.chooseAll(world.view->current());
+        QCOMPARE(selection.count(), 6);
         QVERIFY(!selection.canMoveFirst() && !selection.canMoveLast());
 
         // What one of them left for later is not of the line.
@@ -554,6 +612,37 @@ private slots:
         const auto queue = world.queue();
         QCOMPARE(queue.filter(QStringLiteral("queued")).size(), 6);
         QCOMPARE(queue.filter(QStringLiteral("paused held")).size(), 1);
+    }
+
+    // Beside one that can be forced, one with nothing but failed ones is left as it is.
+    void eachOnlyWhatItsMenuOffers() {
+        World world;
+        world.init();
+        world.add(nameOf(0), 1, TaskState::Queued);
+        world.add(nameOf(1), 1, TaskState::Failed);
+        world.add(nameOf(2), 1, TaskState::Failed);
+        world.add(nameOf(2), 2, TaskState::Waiting, [](downloads::Task& task) {
+            task.issue = downloads::TaskIssue::Network;
+            task.retryAt = QDateTime::currentDateTimeUtc().addSecs(3600);
+        });
+        world.open();
+        world.choose(Section::Line, {nameOf(0), nameOf(1)});
+        QVERIFY(world.selection->canForce());
+        world.selection->force();
+        const auto forced = [&](int index) {
+            const auto tasks = world.f.manager->tasks();
+            return std::ranges::any_of(tasks, [&](const downloads::Task& task) {
+                return task.slug == nameOf(index) && task.forced;
+            });
+        };
+        QVERIFY(forced(0) && !forced(1));
+        QCOMPARE(world.queue().filter(QStringLiteral("failed")).size(), 2);
+        // And trying again now is for what waits, not for what failed in the same series.
+        world.choose(Section::Line, {nameOf(1), nameOf(2)});
+        QVERIFY(world.selection->canRetryNow());
+        world.selection->retryNow();
+        QCOMPARE(world.queue().filter(QStringLiteral("failed")).size(), 2);
+        QCOMPARE(world.queue().filter(QStringLiteral("waiting")).size(), 0);
     }
 
     // The words of the bar: those of the menu of one series, and what the question says of several.
@@ -592,6 +681,44 @@ private slots:
                               QStringLiteral("Se borrarán los 40 MB descargados del episodio 1 de "
                                              "S03. Los 2 episodios completos se quedan."),
                               QStringLiteral("Cancelar 8 episodios")}));
+
+        // And of those that go, the ones that are downloading: here, the one JDownloader brings.
+        world.choose(Section::Line, {nameOf(4), nameOf(5)});
+        selection.remove();
+        QCOMPARE(
+            world.asked.takeLast().at(1),
+            QStringLiteral("Se borrarán los 200 MB descargados de 5 episodios. 1 episodio se está "
+                           "descargando ahora."));
+
+        // Taken out and brought back while it was asked: it is not the one asked about any more.
+        world.choose(Section::Line, {nameOf(3), nameOf(4)});
+        selection.remove();
+        world.asked.clear();
+        world.view->cancelSeries(nameOf(4));
+        QTRY_COMPARE(selection.count(), 1);
+        world.view->undo();
+        QTRY_VERIFY(world.view->queue()->row(nameOf(4)) != nullptr);
+        selection.confirmRemoval();
+        QCOMPARE(world.queue().filter(nameOf(4) + u' ').size(), 5);
+        QCOMPARE(world.queue().filter(nameOf(3) + u' ').size(), 0);
+        world.view->undo();
+        QTRY_VERIFY(world.view->queue()->row(nameOf(3)) != nullptr);
+
+        // Left for later while it was asked: it stays there.
+        world.choose(Section::Line, {nameOf(3), nameOf(4)});
+        selection.remove();
+        world.asked.clear();
+        world.view->moveToLater(nameOf(4));
+        selection.confirmRemoval();
+        QCOMPARE(world.queue().filter(nameOf(4) + u' ').filter(QStringLiteral(" held")).size(), 5);
+        QCOMPARE(world.queue().filter(nameOf(3) + u' ').size(), 0);
+        world.view->undo();
+        world.view->requests()->undo();
+        QTRY_VERIFY(world.view->queue()->row(nameOf(3)) != nullptr);
+        QTRY_VERIFY(world.view->queue()->row(nameOf(4)) != nullptr);
+        world.choose(Section::Line, {nameOf(3), nameOf(7)});
+        selection.remove();
+        world.asked.clear();
 
         // While it is asked one is added and another one goes: only what the question said goes.
         world.add(nameOf(3), 6, TaskState::Queued);
@@ -696,7 +823,12 @@ private slots:
         };
         const auto all = QStringLiteral("a1 a2 b1 c1 gone1");
         QCOMPARE(listed(), all);
-        const auto library = everythingIn(*world.f.database, {QStringLiteral("updated_at")});
+        // Without the notes of when each disk was looked at, which come when they come.
+        const auto everything = [&] {
+            auto rows = everythingIn(*world.f.database, {QStringLiteral("updated_at")});
+            rows.removeIf([](const QString& row) { return row.startsWith(u"maintenance "); });
+            return rows;
+        };
 
         // Nothing on disk to lose: at once.
         world.choose(Section::Completed, {QStringLiteral("gone")});
@@ -710,6 +842,14 @@ private slots:
 
         const QStringList some{QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("gone")};
         world.choose(Section::Completed, some);
+        // Dragged out of the window: the videos there are of all of them, and of no other.
+        QStringList dragged;
+        for (const auto& file : selection.files()) {
+            dragged.append(QFileInfo(file.toLocalFile()).fileName());
+        }
+        std::ranges::sort(dragged);
+        QCOMPARE(dragged, (QStringList{QStringLiteral("one.mp4"), QStringLiteral("three.mp4"),
+                                       QStringLiteral("two.mp4")}));
         QCOMPARE(selection.removeText(), QStringLiteral("Quitar…"));
         selection.remove();
         QCOMPARE(
@@ -721,16 +861,79 @@ private slots:
         world.told.clear();
         QCOMPARE(world.writes([&] { selection.confirmRemoval(); }), 1);
         QCOMPARE(listed(), QStringLiteral("c1"));
-        QCOMPARE(world.told, QStringList(QStringLiteral("4 descargas quitadas")));
+        QCOMPARE(world.told, QStringList(QStringLiteral("3 animes quitados")));
         world.view->undo();
         QCOMPARE(listed(), all);
 
-        // To the bin, one that cannot go stays, with its row, and the rest comes back together.
+        // One more of them comes while it is asked: nothing was said of it, and it stays.
+        const auto idOf = [&](const QString& slug, double number) {
+            const auto tasks = world.f.manager->tasks();
+            return std::ranges::find_if(tasks,
+                                        [&](const downloads::Task& task) {
+                                            return task.slug == slug && task.number == number;
+                                        })
+                ->id;
+        };
+        const auto on_disk = [&](const QString& name) {
+            return QFile::exists(QDir(world.f.downloadsDir).filePath(name));
+        };
+        for (const bool bin : {false, true}) {
+            QTRY_VERIFY(world.view->completed()->rows().size() == 4);
+            QTRY_COMPARE(world.view->completed()->row(QStringLiteral("a"))->episodes.size(), 2);
+            world.view->forget(idOf(QStringLiteral("a"), 2));
+            QTRY_COMPARE(world.view->completed()->row(QStringLiteral("a"))->episodes.size(), 1);
+            world.choose(Section::Completed, {QStringLiteral("a"), QStringLiteral("gone")});
+            selection.remove();
+            world.view->undo();
+            selection.confirmRemoval(bin);
+            QCOMPARE(listed(), QStringLiteral("a2 b1 c1"));
+            QVERIFY(on_disk(QStringLiteral("a/two.mp4")));
+            QCOMPARE(on_disk(QStringLiteral("a/one.mp4")), !bin);
+            world.view->undo();
+            QCOMPARE(listed(), all);
+        }
+
+        // With no video left to move, its row goes all the same beside one that cannot, and back.
         QTRY_VERIFY(world.view->completed()->rows().size() == 4);
         world.told.clear();
-        selection.chooseAll(Section::Completed);
+        world.choose(Section::Completed, {QStringLiteral("gone"), QStringLiteral("c")});
         selection.remove();
         selection.confirmRemoval(true);
+        QCOMPARE(listed(), QStringLiteral("a1 a2 b1 c1"));
+        QCOMPARE(world.told, QStringList(QStringLiteral(
+                                 "Descarga quitada. Un archivo sigue en el disco: está en uso.")));
+        world.view->undo();
+        QCOMPARE(listed(), all);
+
+        // Nor when the video goes by itself while it is asked: it is not said to be in the bin.
+        QTRY_VERIFY(world.view->completed()->rows().size() == 4);
+        world.told.clear();
+        world.choose(Section::Completed, {QStringLiteral("b"), QStringLiteral("gone")});
+        selection.remove();
+        const auto video = QDir(world.f.downloadsDir).filePath(QStringLiteral("b/three.mp4"));
+        QVERIFY(QFile::rename(video, video + u'x'));
+        selection.confirmRemoval(true);
+        QCOMPARE(listed(), QStringLiteral("a1 a2 c1"));
+        QCOMPARE(world.told, QStringList(QStringLiteral("2 animes quitados")));
+        world.view->undo();
+        QCOMPARE(listed(), all);
+        QVERIFY(QDir().mkpath(QFileInfo(video).absolutePath()));
+        QVERIFY(QFile::rename(video + u'x', video));
+        QVERIFY(world.f.library->setEpisodeFile(QStringLiteral("b"), 1, video, 5));
+        world.service->verifyFilesAsync();
+
+        // To the bin, one that cannot go stays, with its row, and the rest comes back together.
+        QTRY_VERIFY(world.view->completed()->rows().size() == 4);
+        QTRY_COMPARE(world.view->completed()->row(QStringLiteral("a"))->episodes.size(), 2);
+        world.told.clear();
+        QTRY_COMPARE(world.view->completed()->row(QStringLiteral("b"))->filesOnDisk, 1);
+        const auto before = everything();
+        selection.chooseAll(world.view->completed());
+        selection.remove();
+        world.beside.clear();
+        selection.confirmRemoval(true);
+        // One action for the bin, that has to hold all of it.
+        QCOMPARE(world.beside, (QList<qint64>{0, 0, 5, 10}));
         QCOMPARE(listed(), QStringLiteral("c1"));
         QCOMPARE(world.told.size(), 1);
         QCOMPARE(world.told.first(),
@@ -739,12 +942,12 @@ private slots:
                      .arg(app::display::bytes(15)));
         world.view->undo();
         QCOMPARE(listed(), all);
-        COMPARE_LIBRARY(everythingIn(*world.f.database, {QStringLiteral("updated_at")}), library);
+        COMPARE_LIBRARY(everything(), before);
         QCOMPARE(world.told.size(), 1);
 
         // What one of them loses on the way back, the others do not, though they come after it.
         QCOMPARE(world.view->completed()->rows()[2].slug, QStringLiteral("b"));
-        selection.chooseAll(Section::Completed);
+        selection.chooseAll(world.view->completed());
         selection.remove();
         selection.confirmRemoval(true);
         world.told.clear();
@@ -782,7 +985,7 @@ private slots:
             selection.clear();
             QElapsedTimer timer;
             timer.start();
-            selection.chooseAll(Section::Line);
+            selection.chooseAll(world.view->current());
             best = std::min(best, timer.nsecsElapsed());
         }
         QCOMPARE(selection.count(), 40);
