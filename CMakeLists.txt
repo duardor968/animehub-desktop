@@ -325,7 +325,6 @@ qt_add_qml_module(animehub-desktop
     qml/settings/DiskBar.qml
     qml/settings/DownloadsSettingsPage.qml
     qml/settings/EpisodeSearchDialog.qml
-    qml/settings/FranchisePosterChoice.qml
     qml/settings/GeneralSettingsPage.qml
     qml/settings/LibrarySettingsPage.qml
     qml/settings/LinkedDevicesPage.qml

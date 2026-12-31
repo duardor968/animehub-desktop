@@ -414,19 +414,6 @@ private slots:
         QCOMPARE(corrupt.updateMode(), AppSettings::UpdateMode::Auto);
     }
 
-    void theWayOfTheFranchisesIsKept() {
-        QTemporaryDir directory;
-        const QString path = directory.filePath(QStringLiteral("settings.ini"));
-        AppSettings settings(path, directory.path());
-        QSignalSpy changed(&settings, &AppSettings::franchisePostersChanged);
-        QCOMPARE(settings.franchisePosters(), QStringLiteral("side"));
-        settings.setFranchisePosters(QStringLiteral("books"));
-        QCOMPARE(changed.count(), 1);
-        QCOMPARE(AppSettings(path, directory.path()).franchisePosters(), QStringLiteral("books"));
-        settings.setFranchisePosters(QStringLiteral("nothing known"));
-        QCOMPARE(settings.franchisePosters(), QStringLiteral("side"));
-    }
-
     void theThemeIsDarkUntilChosenAndKept() {
         QTemporaryDir root;
         QVERIFY(root.isValid());

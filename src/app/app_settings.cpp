@@ -63,7 +63,6 @@ const auto kIncludeAlternatives = QStringLiteral("library/includeAlternatives");
 const auto kAniListSync = QStringLiteral("integrations/aniListSync");
 const auto kCloseAction = QStringLiteral("window/closeAction");
 const auto kTheme = QStringLiteral("ui/theme");
-const auto kFranchisePosters = QStringLiteral("ui/franchisePosters");
 const auto kUpdateMode = QStringLiteral("updates/mode");
 const auto kAutoOpenReleaseNotes = QStringLiteral("updates/autoOpenReleaseNotes");
 const auto kTrayNoticeShown = QStringLiteral("window/trayNoticeShown");
@@ -111,7 +110,6 @@ QList<void (AppSettings::*)()> signalsFor(const QString& key) {
         {kAniListSync, {&S::aniListSyncChanged}},
         {kCloseAction, {&S::closeActionChanged}},
         {kTheme, {&S::themeChanged}},
-        {kFranchisePosters, {&S::franchisePostersChanged}},
         {kUpdateMode, {&S::updateModeChanged}},
         {kAutoOpenReleaseNotes, {&S::autoOpenReleaseNotesChanged}},
         // The servers JDownloader brings depend on how it is reached.
@@ -520,15 +518,6 @@ void AppSettings::setTheme(Theme theme) {
     write(kTheme, theme == Theme::Light    ? QStringLiteral("light")
                   : theme == Theme::System ? QStringLiteral("system")
                                            : QStringLiteral("dark"));
-}
-
-QString AppSettings::franchisePosters() const {
-    const auto books = QStringLiteral("books");
-    return settings_.value(kFranchisePosters).toString() == books ? books : QStringLiteral("side");
-}
-
-void AppSettings::setFranchisePosters(const QString& way) {
-    write(kFranchisePosters, way == u"books" ? QStringLiteral("books") : QStringLiteral("side"));
 }
 
 AppSettings::UpdateMode AppSettings::updateMode() const {

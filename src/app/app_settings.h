@@ -84,10 +84,6 @@ class AppSettings final : public QObject {
     Q_PROPERTY(
         CloseAction closeAction READ closeAction WRITE setCloseAction NOTIFY closeActionChanged)
     Q_PROPERTY(Theme theme READ theme WRITE setTheme NOTIFY themeChanged FINAL)
-    // How a franchise shows its animes behind its poster: "side", beside it, or "books", as volumes
-    // on a shelf.
-    Q_PROPERTY(QString franchisePosters READ franchisePosters WRITE setFranchisePosters NOTIFY
-                   franchisePostersChanged FINAL)
     Q_PROPERTY(UpdateMode updateMode READ updateMode WRITE setUpdateMode NOTIFY updateModeChanged)
     Q_PROPERTY(
         JDownloader jdownloader READ jdownloader WRITE setJdownloader NOTIFY jdownloaderChanged)
@@ -234,8 +230,6 @@ public:
     void setScheduleFollowingOnly(bool followingOnly);
     [[nodiscard]] Theme theme() const;
     void setTheme(Theme theme);
-    [[nodiscard]] QString franchisePosters() const;
-    void setFranchisePosters(const QString& way);
     [[nodiscard]] bool autoOpenReleaseNotes() const;
     void setAutoOpenReleaseNotes(bool enabled);
     [[nodiscard]] bool queueRunning() const;
@@ -321,7 +315,6 @@ signals:
     void scheduleFollowingOnlyChanged();
     void autoOpenReleaseNotesChanged();
     void themeChanged();
-    void franchisePostersChanged();
     void queueRunningChanged();
     void enqueueStartsQueueChanged();
     void laterStartChanged();
