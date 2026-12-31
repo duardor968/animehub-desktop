@@ -2211,9 +2211,32 @@ private slots:
         QTest::newRow("nothing else") << QString();
         QTest::newRow("only the disk of another download sleeps") << u"another"_s;
         QTest::newRow("AnimeHub closes") << u"closes"_s;
+        QTest::newRow("handed over to JDownloader") << u"jdownloader"_s;
     }
     void whatHadFinishedWaitsForItsDiskToSaySo() {
         QFETCH(const QString, meanwhile);
+        if (meanwhile == u"jdownloader") {
+            quiet();
+            auto& jd = f_.jds.emplace_back();
+            f_.downloadEngine = downloads::DownloadEngine::JDownloaderLocal;
+            jd.install(*f_.server);
+            QVERIFY(f_.enqueueMany(kBebop, {3}));
+            QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+            const auto jd_id = f_.taskFor(kBebop, 3)->id;
+            stop();
+            disk_->hang();
+            const auto answer = qScopeGuard([this] { disk_->answer(); });
+            start();
+            QTRY_VERIFY(disk_->waiting() > 0);
+            for (int turn = 0; turn < 5; ++turn) {
+                QTest::qWait(5);
+            }
+            QCOMPARE(f_.manager->task(jd_id)->state, TaskState::Queued);
+            QCOMPARE(disk_->answer(), 0);
+            QTRY_COMPARE_WITH_TIMEOUT(f_.manager->task(jd_id)->state, TaskState::Downloading,
+                                      kDownloadTestTimeout);
+            return;
+        }
         const auto id = f_.taskFor(kBebop, 1)->id;
         const auto asked = f_.askedFor(kBebop);
         const auto downloads = f_.downloadsDir;
@@ -2264,17 +2287,26 @@ private slots:
         QTest::newRow("it goes on") << QString();
         QTest::newRow("paused") << u"paused"_s;
         QTest::newRow("removed") << u"removed"_s;
+        QTest::newRow("JDownloader") << u"jdownloader"_s;
     }
     void aDiskThatSleepsWhileTheLinksAreAskedFor() {
         QFETCH(const QString, meanwhile);
         const bool pauses = meanwhile == u"paused";
+        const bool is_jd = meanwhile == u"jdownloader";
         quiet();
+        auto& jd = f_.jds.emplace_back();
+        if (is_jd) {
+            f_.downloadEngine = downloads::DownloadEngine::JDownloaderLocal;
+            jd.install(*f_.server);
+        }
         const auto tasks = f_.manager->tasks().size();
         bool answered = false; // the server of the file, the last one that is asked
         QObject guard;
         connect(f_.network.get(), &QNetworkAccessManager::finished, &guard,
-                [this, &answered](const QNetworkReply* reply) {
-                    if (reply->url().path() == u"/cs" && !std::exchange(answered, true)) {
+                [this, &answered, is_jd](const QNetworkReply* reply) {
+                    const bool trigger = is_jd ? reply->url().path().endsWith(u"/downloads/resolve")
+                                               : reply->url().path() == u"/cs";
+                    if (trigger && !std::exchange(answered, true)) {
                         disk_->hang();
                     }
                 });
@@ -2302,6 +2334,12 @@ private slots:
         } else {
             QCOMPARE(window, 0);
         }
+        if (is_jd) {
+            QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+            FakeTransferEngine::writeBytes(f_.taskOf(id)->engineDestination + u"/a.mp4"_s,
+                                           "12345678");
+            jd.finished = true;
+        }
         QTRY_VERIFY_WITH_TIMEOUT(isThere(kBebop, 3), kDownloadTestTimeout);
     }
 
@@ -2315,6 +2353,7 @@ private slots:
         QFETCH(const bool, starts);
         f_.manager->setQueueRunning(false);
         QVERIFY(f_.enqueueMany(kBebop, {3, 4}));
+        QVERIFY(f_.enqueueMany(kDandadan, {2}));
         idle();
         if (starts) {
             stop();
@@ -2326,18 +2365,28 @@ private slots:
         }
         f_.manager->setQueueRunning(true);
         QTRY_VERIFY(disk_->waiting() > 0);
-        for (int again = 0; !starts && again < 3; ++again) { // it is asked once
-            f_.manager->setQueueRunning(false);
-            f_.manager->setQueueRunning(true);
-            QCOMPARE_LE(util::pool().activeThreadCount(), 1);
+        auto& disks = f_.manager->disks();
+        const auto start_in = u"start in "_s + disks.placeOf(f_.downloadsDir);
+        if (starts) {
+            // While start() has not settled the disk, pump() does not ask for it again.
+            QVERIFY(!disks.requests().waits(f_.manager.get(), start_in));
+        } else {
+            for (int again = 0; again < 3; ++again) { // asked once across both series folders
+                f_.manager->setQueueRunning(false);
+                f_.manager->setQueueRunning(true);
+                QCOMPARE_LE(util::pool().activeThreadCount(), 1);
+            }
+            QVERIFY(disks.requests().waits(f_.manager.get(), start_in));
         }
         for (const double number : {3, 4}) {
             QCOMPARE(f_.taskFor(kBebop, number)->state, TaskState::Queued);
         }
+        QCOMPARE(f_.taskFor(kDandadan, 2)->state, TaskState::Queued);
         QCOMPARE(disk_->answer(), 0);
         for (const double number : {3, 4}) {
             QTRY_VERIFY_WITH_TIMEOUT(isThere(kBebop, number), kDownloadTestTimeout);
         }
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kDandadan, 2), kDownloadTestTimeout);
     }
 
     // A mark is there at once, and what the rule does with it comes when the disk answers.
@@ -2413,6 +2462,7 @@ private slots:
         f_.manager->setQueueRunning(false);
         const auto videos = QFileInfo(pathOf(kFrieren, 1)).absolutePath();
         if (where == u"the bin") {
+            FakeTransferEngine::writeBytes(videos + u"/keep.txt"_s, "x");
             QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
             app_->pages[kFrieren]->markWatchedThrough(2);
             idle();
@@ -2438,6 +2488,34 @@ private slots:
         QTRY_VERIFY(disk_->waiting() > 0);
         QCOMPARE(disk_->answer(), 0);
         idle();
+    }
+
+    // Two works on two disks: the rule on the awake one acts without touching the sleeping one.
+    void theRuleOnOneDiskDoesNotWaitForAnother() {
+        quiet();
+        QVERIFY(app_->library.trashFiles(kDandadan, {1}));
+        FakeDisk second(f_.root->filePath(u"second"_s));
+        second.set(u"second"_s);
+        stop();
+        f_.volumeOf = [one = disk_->volumeOf(), two = second.volumeOf(),
+                       place = second.place()](const QString& path) {
+            return util::isInside(path, place) ? two(path) : one(path);
+        };
+        f_.downloadsDir = second.downloads();
+        start();
+        QVERIFY(f_.enqueueMany(kDandadan, {2}));
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kDandadan, 2), kDownloadTestTimeout);
+        QVERIFY(app_->keep.setRule(kDandadan, {.episodes = 2}));
+        quiet();
+        // Frieren has videos on disk_ (sleeping); Dandadan is only on second (awake).
+        disk_->hang();
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        QVERIFY(app_->library.markWatched(kFrieren, 1));
+        QVERIFY(app_->library.markWatched(kDandadan, 2));
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kDandadan, 3), kDownloadTestTimeout);
+        QVERIFY(!f_.taskFor(kFrieren, 3));
+        QCOMPARE(disk_->answer(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kFrieren, 3), kDownloadTestTimeout);
     }
 
     // What the rule has to look at by itself waits too: turned on, or after a change.

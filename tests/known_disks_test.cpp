@@ -322,6 +322,7 @@ private slots:
         const auto path = series + u"/01.mp4"_s;
         const auto gone = series + u"/02.mp4"_s;
         const auto elsewhere = f_.downloadsDir + u"/Bebop"_s;
+        QVERIFY(QDir().mkpath(elsewhere));
         FakeTransferEngine::writeBytes(path, "video");
         QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, path, 5));
         const auto window = std::make_shared<std::atomic<int>>(0);
@@ -350,7 +351,7 @@ private slots:
             QCOMPARE(disks.file(path), FileState::Here);
             QCOMPARE(disks.file(gone), FileState::Lost);
             QCOMPARE(disks.folder(series), FileState::Here);
-            QCOMPARE(disks.folder(elsewhere), FileState::Deleted);
+            QCOMPARE(disks.folder(elsewhere), FileState::Here);
             QCOMPARE(asked(), 0);
             QVERIFY(QFile::rename(path, path + u"~"_s));
             QCOMPARE(disks.file(path), FileState::Here);
@@ -364,24 +365,47 @@ private slots:
             disks.lookAgain();
             QCOMPARE(disks.file(path), FileState::Here);
             QCOMPARE(asked(), 0);
-            // About to change a file: also for what goes on after it.
-            QVERIFY(ask([&] {
-                disks.lookNow();
-                QCOMPARE(disks.file(path), FileState::Replaced);
-                volume->set(u"mine"_s);
-                disks.lookAgain();
-                QCOMPARE(disks.file(path), FileState::Here);
-                QCOMPARE_GT(asked(), 0);
-                ++done;
-            }));
+            // About to change a file inside a nested look: clears the outer look too.
+            const auto other_dir = f_.root->filePath(u"other_dir"_s);
+            QVERIFY(QDir().mkpath(other_dir));
+            QVERIFY(
+                disks.requests().ask({.who = this, .paths = {.folders = {other_dir}}, .act = [&] {
+                                          disks.lookNow();
+                                          QCOMPARE(disks.file(path), FileState::Replaced);
+                                          volume->set(u"mine"_s);
+                                          disks.lookAgain();
+                                          QCOMPARE(disks.file(path), FileState::Here);
+                                          QCOMPARE_GT(asked(), 0);
+                                          ++done;
+                                      }}));
+            QCOMPARE(disks.file(path), FileState::Here);
+            QCOMPARE_GT(asked(), 0);
             disks.lookAgain();
             QCOMPARE(disks.file(path), FileState::Here);
             QCOMPARE_GT(asked(), 0);
             ++done;
         }));
         QCOMPARE(done, 3);
+        // A folder look also populates its place so isLost() does not re-ask the window thread.
+        QVERIFY(disks.requests().ask({.who = this, .paths = {.folders = {series}}, .act = [&] {
+                                          QCOMPARE(asked(), 0);
+                                          QVERIFY(!disks.isLost(path));
+                                          QCOMPARE(asked(), 0);
+                                      }}));
         QCOMPARE(disks.file(path), FileState::Here);
         QCOMPARE_GT(asked(), 0); // it was only for them
+    }
+
+    // placeOf() maps unseen subfolders of the download directory to it, and leaves others as-is.
+    void placeOfFallsBackToDownloadDirectory() {
+        KnownDisks disks(
+            *f_.database, [](const QString&) -> platform::Volume { return {.id = u"mine"_s}; },
+            std::chrono::hours(1), nullptr, untilAnswered());
+        disks.start(f_.downloadsDir);
+        QTRY_VERIFY(disks.ready());
+        QCOMPARE(disks.placeOf(f_.downloadsDir + u"/Sub"_s), QDir::cleanPath(f_.downloadsDir));
+        const auto outside = f_.root->filePath(u"outside"_s);
+        QCOMPARE(disks.placeOf(outside), outside);
     }
 
     // The person says that another disk is the folder's too between a look and its answer.

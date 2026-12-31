@@ -332,6 +332,35 @@ private slots:
         QCOMPARE(done_, QStringList{u"4"_s});
     }
 
+    // A look whose disk knowledge changed before it answered asks again off-thread.
+    void aStaleLookAsksAgain() {
+        bool stale = true;
+        int looks = 0;
+        DiskRequests fresh(
+            [&looks, &stale](const auto&) {
+                return [&looks, &stale] {
+                    ++looks;
+                    const bool outdated = std::exchange(stale, false);
+                    return [outdated](const std::function<void()>& act) {
+                        if (outdated) {
+                            return false;
+                        }
+                        if (act) {
+                            act();
+                        }
+                        return true;
+                    };
+                };
+            },
+            [](const auto&) { return false; },
+            [](QSemaphore&, std::chrono::nanoseconds) { return false; });
+        bool ran = false;
+        QVERIFY(!fresh.ask(
+            {.who = who_.get(), .paths = {.folders = {u"a"_s}}, .act = [&ran] { ran = true; }}));
+        QTRY_VERIFY(ran);
+        QCOMPARE(looks, 2);
+    }
+
     // What is done asks for something else, in the place of one that waits too.
     void whatIsDoneAsksForMore() {
         disks_->sleep(u"a"_s);
