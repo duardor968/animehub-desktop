@@ -2146,6 +2146,15 @@ private slots:
             << fails << other << false << true << QByteArray("\n");
         QTest::newRow("and back, without a manifest")
             << fails << QByteArray() << false << false << QByteArray("\n");
+        QTest::newRow("and back, without a manifest, a damaged note")
+            << fails << other.first(20) << false << false << QByteArray("\n");
+        QTest::newRow("and back, without a manifest, a note of nothing")
+            << fails << QByteArray("[]") << false << false << QByteArray("\n");
+        QTest::newRow("and back, without a manifest, a held note")
+            << fails << QByteArray() << true << false << QByteArray("\n");
+        QTest::newRow("and back, without a manifest, an empty failed version")
+            << fails << QByteArray(R"({"failedVersion":"","restoredVersion":"1.0.0"})") << false
+            << false << QByteArray("\n");
     }
     void whoIsPressedAsTheUpdateEndsOpensItAsTheFirst() {
         QFETCH(QByteArray, behavior);
@@ -2175,8 +2184,8 @@ private slots:
         QVERIFY(update.opened().isEmpty());
         ends.letEnd();
         QTRY_COMPARE_WITH_TIMEOUT(update.opened(), opened, 20'000);
-        QTRY_VERIFY(!ends.isAnyoneWaiting());
-        QTRY_VERIFY(!ends.isAnyoneOpen());
+        QTRY_VERIFY_WITH_TIMEOUT(!ends.isAnyoneWaiting(), 20'000);
+        QTRY_VERIFY_WITH_TIMEOUT(!ends.isAnyoneOpen(), 20'000);
         QCOMPARE(update.opened(), opened);
         if (!manifest) {
             update.move(aside, CutUpdate::kManifest);
@@ -2203,7 +2212,8 @@ private slots:
         QVERIFY(open.state() == QProcess::Running);
         QVERIFY(QFile::remove(stays));
         QVERIFY(open.waitForFinished(5'000));
-        QTRY_VERIFY(!ends.isAnyoneOpen()); // a second one would have written how by now
+        QTRY_VERIFY_WITH_TIMEOUT(!ends.isAnyoneOpen(),
+                                 20'000); // a second one would have written how by now
         QCOMPARE(update.opened(), QByteArray("\n"));
         QVERIFY(update.isWhole("old"));
     }

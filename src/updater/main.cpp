@@ -1302,9 +1302,9 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
             updateInnoDisplayVersion(plan.oldVersion);
         }
 
-        writeTextFile(rollback_path, "{\"failedVersion\":\"" + jsonEscape(plan.newVersion) +
-                                         "\",\"restoredVersion\":\"" + jsonEscape(plan.oldVersion) +
-                                         "\",\"reason\":\"" + jsonEscape(reason) + "\"}\n");
+        writeWhole(rollback_path, "{\"failedVersion\":\"" + jsonEscape(plan.newVersion) +
+                                      "\",\"restoredVersion\":\"" + jsonEscape(plan.oldVersion) +
+                                      "\",\"reason\":\"" + jsonEscape(reason) + "\"}\n");
         if (whole) { // or the next start goes on with what is left
             close_plan();
         }
@@ -1594,7 +1594,8 @@ int runOpenOnceUpdated(const Opening& opening) {
     // Gone back, the updater may have opened the version before: that one, opened twice at once,
     // would not know of the other. The one that asked for this may still be ending.
     const fs::path app = install / L"AnimeHub.exe";
-    const bool updated = installedVersion(install) == opening.newVersion;
+    const bool updated =
+        !opening.newVersion.empty() && installedVersion(install) == opening.newVersion;
     for (int attempt = 0; !updated && isExecutableRunningAtPath(app); ++attempt) {
         if (attempt == kFileOpRetries) {
             if (opening.quiet) {
