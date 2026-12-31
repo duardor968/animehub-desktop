@@ -655,6 +655,50 @@ def catalog(app, shot):
     shot(app, "anime-menu")
 
 
+def _catalog_return_download(_run, profile):
+    with sqlite3.connect(profile / "library.sqlite3") as db:
+        db.execute(
+            "INSERT INTO download (slug, number, anime_title, state, target_path, bytes_done, bytes_total,"
+            " queue_order, created_at, updated_at) VALUES (?, 1, ?, 'queued', ?, 0, 320000000, 0, 1, 1)",
+            [
+                slugify("Mizu no Kioku"),
+                "Mizu no Kioku",
+                (profile / "downloads" / "Mizu no Kioku" / "01.mp4").as_posix(),
+            ],
+        )
+    db.close()
+
+
+@group("catalog-return", prepare=_catalog_return_download)
+def catalog_return(app, shot):
+    """Cross-tab catalog anime shows the dual back bar and re-entering Catálogo returns to the grid."""
+    app.page("Descargas")
+    app.click(
+        like="Mizu no Kioku,",
+        role="Button",
+        in_={"label": "A continuación", "role": "List"},
+        right=True,
+    )
+    app.choose("Ver ficha")
+    app.until(
+        "cross-tab catalog anime loaded",
+        lambda: app.sees("Mizu no Kioku", name="pageTitle") and app.js("!app.catalogAnime.loading"),
+    )
+    shot(app, "cross-tab-bar")
+    app.page("Descargas")
+    app.page("Catálogo")
+    app.until("catalog grid restored on re-entry", lambda: app.js("catalogPage.depth === 1 && !app.catalog.loading"))
+    shot(app, "grid-reentry")
+    app.anime(LONG)
+    app.anime("Mizu no Kioku")
+    app.until(
+        "long-origin dual bar loaded",
+        lambda: app.sees("Mizu no Kioku", name="pageTitle")
+        and app.js("!app.catalogAnime.loading && !app.catalogAnime.refreshing"),
+    )
+    shot(app, "long-origin")
+
+
 @group("schedule")
 def schedule(app, shot):
     app.page("Horario")

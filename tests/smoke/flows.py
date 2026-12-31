@@ -6553,6 +6553,247 @@ def changelog_unread_outside(app):
     verify_unread_changelog_clear(app, "outside", contrast=True)
 
 
+def catalog_return_download(_run, profile):
+    """A non-library anime waiting in Descargas so opening it crosses into Catálogo."""
+    with sqlite3.connect(profile / "library.sqlite3") as db:
+        db.execute(
+            "INSERT INTO download (slug, number, anime_title, state, target_path, bytes_done, bytes_total,"
+            " queue_order, created_at, updated_at) VALUES (?, 1, ?, 'queued', ?, 0, 320000000, 0, 1, 1)",
+            [
+                slugify("Mizu no Kioku"),
+                "Mizu no Kioku",
+                (profile / "downloads" / "Mizu no Kioku" / "01.mp4").as_posix(),
+            ],
+        )
+    db.close()
+
+
+def open_mizu_from_downloads(app):
+    app.page("Descargas")
+    app.click(like="Mizu no Kioku,", role="Button", in_=series_of("A continuación"), right=True)
+    app.choose("Ver ficha")
+    app.until(
+        "Mizu no Kioku opened from Descargas",
+        lambda: app.sees("Mizu no Kioku", name="pageTitle") and app.js("tabs.currentIndex === 1"),
+    )
+
+
+@flow("catalog-return", prepare=catalog_return_download)
+def catalog_return(app):
+    """Opening a non-library anime from another tab shows [ < Origin | Ir al catálogo ], clicking
+    Catálogo from another tab returns to the catalog grid, history traversal stays intact, and
+    in-catalog browsing is preserved."""
+    bar = {"name": "catalogBackBar"}
+
+    # 1. Cross-tab from Descargas: dual bar visible, «Ir al catálogo» pops to the catalog grid.
+    open_mizu_from_downloads(app)
+    expect(app.js("catalogPage.depth === 2 && catalogPage.externalEntry"), "opened as cross-tab catalog anime")
+    expect(app.sees("Volver a Descargas", role="Button", in_=bar), "left button returns to Descargas")
+    expect(app.sees("Ir al catálogo", role="Button", in_=bar), "right button goes to the catalog grid")
+    expect(not app.sees("Volver a Catálogo", role="Button"), "no redundant single Catálogo back link")
+    app.click("Ir al catálogo", role="Button", in_=bar)
+    app.until("on catalog grid", lambda: app.js("tabs.currentIndex === 1 && catalogPage.depth === 1"))
+    expect(not app.js("catalogPage.externalEntry"), "externalEntry cleared on catalog home")
+    expect(app.sees("Episodios recientes"), "catalog browse grid shown")
+
+    # Alt+← restores the anime with its dual bar and externalEntry flag intact.
+    app.key("Alt+Left")
+    expect(app.sees("Mizu no Kioku", name="pageTitle"), "Alt+← returns to Mizu no Kioku")
+    expect(app.js("catalogPage.depth === 2 && catalogPage.externalEntry"), "externalEntry restored by history")
+    expect(
+        app.sees("Volver a Descargas", role="Button", in_=bar)
+        and app.sees("Ir al catálogo", role="Button", in_=bar),
+        "dual bar restored on history back",
+    )
+
+    # 2. Cross-tab from Horario: dual bar shows Horario + Ir al catálogo; both buttons work.
+    app.page("Horario")
+    app.click(like="Asagao no Rakugo, episodio", role="Button", in_={"name": "schedulePage"})
+    app.until("Asagao opened from Horario", lambda: app.sees("Asagao no Rakugo", name="pageTitle"))
+    expect(app.js("tabs.currentIndex === 1 && catalogPage.externalEntry"), "cross-tab from Horario")
+    expect(
+        app.sees("Volver a Horario", role="Button", in_=bar)
+        and app.sees("Ir al catálogo", role="Button", in_=bar),
+        "dual bar shows Horario and Ir al catálogo",
+    )
+    app.click("Volver a Horario", role="Button", in_=bar)
+    expect(app.js("tabs.currentIndex === 2"), "left button returns to Horario")
+    app.key("Alt+Right")
+    expect(app.sees("Asagao no Rakugo", name="pageTitle") and app.js("catalogPage.externalEntry"), "Alt+→ restores it")
+    app.click("Ir al catálogo", role="Button", in_=bar)
+    app.until("grid from Horario cross-tab", lambda: app.js("catalogPage.depth === 1"))
+
+    # 3. Smart re-entry: clicking Catálogo tab (or Ctrl+2) from another tab pops a cross-tab anime.
+    open_mizu_from_downloads(app)
+    app.page("Descargas")
+    expect(app.js("catalogPage.depth === 2 && catalogPage.externalEntry"), "cross-tab anime still open in background")
+    app.page("Catálogo")
+    app.until("smart re-entry lands on catalog grid", lambda: app.js("tabs.currentIndex === 1 && catalogPage.depth === 1"))
+    expect(not app.js("catalogPage.externalEntry") and app.sees("Episodios recientes"), "clean catalog grid on tab click")
+
+    open_mizu_from_downloads(app)
+    app.page("Biblioteca")
+    app.key("Ctrl+2")
+    app.until("Ctrl+2 smart re-entry lands on grid", lambda: app.js("tabs.currentIndex === 1 && catalogPage.depth === 1"))
+    expect(not app.js("catalogPage.externalEntry"), "Ctrl+2 clears cross-tab anime")
+
+    # 4. History traversal (Alt+← / Alt+→) is NEVER overridden by smart re-entry.
+    open_mizu_from_downloads(app)
+    app.key("Alt+Left")
+    expect(app.js("tabs.currentIndex === 3"), "Alt+← goes back to Descargas")
+    app.key("Alt+Right")
+    expect(
+        app.js("tabs.currentIndex === 1 && catalogPage.depth === 2 && catalogPage.externalEntry")
+        and app.sees("Mizu no Kioku", name="pageTitle"),
+        "Alt+→ returns to Mizu no Kioku",
+    )
+    app.page("Descargas")  # leave Mizu open in Catálogo background
+    app.key("Alt+Left")
+    expect(
+        app.js("tabs.currentIndex === 1 && catalogPage.depth === 2 && catalogPage.externalEntry")
+        and app.sees("Mizu no Kioku", name="pageTitle"),
+        "Alt+← from Descargas tab returns to Mizu no Kioku without smart re-entry popping it",
+    )
+
+    # 5. In-catalog browsing keeps single «< Catálogo» and is preserved across tab switches.
+    app.click("Ir al catálogo", role="Button", in_=bar)
+    app.until("back on catalog grid", lambda: app.js("catalogPage.depth === 1"))
+    app.click("Asagao no Rakugo", role="Button", nth=0)
+    app.until("Asagao opened from catalog grid", lambda: app.sees("Asagao no Rakugo", name="pageTitle"))
+    expect(app.js("catalogPage.depth === 2 && !catalogPage.externalEntry"), "in-catalog entry marked false")
+    expect(app.sees("Volver a Catálogo", role="Button"), "single < Catálogo back link for in-catalog browsing")
+    expect(not app.sees("Ir al catálogo", role="Button") and not app.sees(**bar), "no dual bar when origin is Catálogo")
+
+    app.page("Descargas")
+    app.page("Catálogo")
+    expect(
+        app.js("tabs.currentIndex === 1 && catalogPage.depth === 2 && !catalogPage.externalEntry")
+        and app.sees("Asagao no Rakugo", name="pageTitle"),
+        "in-catalog anime preserved after glancing at Descargas",
+    )
+    expect(
+        app.sees("Volver a Descargas", role="Button", in_=bar)
+        and app.sees("Ir al catálogo", role="Button", in_=bar),
+        "returning from Descargas keeps truthful < Descargas alongside Ir al catálogo",
+    )
+    # Re-clicking the active Catálogo tab still pops to the grid.
+    app.page("Catálogo")
+    app.until("re-clicking active Catálogo tab pops to grid", lambda: app.js("catalogPage.depth === 1"))
+
+    # 6. Related anime navigation preserves whether browsing started in Catálogo or from outside.
+    app.click("Asagao no Rakugo", role="Button", nth=0)
+    app.until("in-catalog Asagao", lambda: app.sees("Asagao no Rakugo", name="pageTitle"))
+    app.js("page.openAnime('shio-no-machi-baseball')", **rows_of("Episodios"))
+    app.until("related anime in catalog", lambda: app.sees("Shio no Machi Baseball", name="pageTitle"))
+    expect(app.js("!catalogPage.externalEntry"), "related anime from in-catalog stays non-external")
+    expect(
+        app.sees("Volver a Asagao no Rakugo", role="Button", in_=bar)
+        and app.sees("Ir al catálogo", role="Button", in_=bar),
+        "related anime in catalog shows previous anime + Ir al catálogo",
+    )
+    app.page("Descargas")
+    app.page("Catálogo")
+    expect(app.sees("Shio no Machi Baseball", name="pageTitle"), "related in-catalog anime preserved on tab return")
+
+    open_mizu_from_downloads(app)
+    app.js("page.openAnime('shio-no-machi-baseball')", **rows_of("Episodios"))
+    app.until("related from cross-tab", lambda: app.sees("Shio no Machi Baseball", name="pageTitle"))
+    expect(app.js("catalogPage.externalEntry"), "related anime from cross-tab stays external")
+    app.page("Descargas")
+    app.page("Catálogo")
+    app.until("cross-tab related anime pops on tab re-entry", lambda: app.js("catalogPage.depth === 1"))
+
+    # 7. Ctrl+K from another tab marks external; from inside Catálogo grid stays non-external.
+    app.page("Biblioteca")
+    app.key("Ctrl+K")
+    app.type("mizu no kioku")
+    answered(app, "Ctrl+K from Biblioteca")
+    app.key("Return")
+    app.until("Mizu from Ctrl+K", lambda: app.sees("Mizu no Kioku", name="pageTitle"))
+    expect(app.js("catalogPage.externalEntry"), "Ctrl+K from Biblioteca is cross-tab")
+    expect(
+        app.sees("Volver a Inicio", role="Button", in_=bar)
+        and app.sees("Ir al catálogo", role="Button", in_=bar),
+        "dual bar shows Inicio + Ir al catálogo",
+    )
+    app.page("Biblioteca")
+    app.page("Catálogo")
+    app.until("Ctrl+K cross-tab pops on re-entry", lambda: app.js("catalogPage.depth === 1"))
+
+    app.key("Ctrl+K")
+    app.type("mizu no kioku")
+    answered(app, "Ctrl+K from Catálogo")
+    app.key("Return")
+    app.until("Mizu from Ctrl+K inside Catálogo", lambda: app.sees("Mizu no Kioku", name="pageTitle"))
+    expect(app.js("!catalogPage.externalEntry"), "Ctrl+K on Catálogo grid stays non-external")
+    expect(app.sees("Volver a Catálogo", role="Button") and not app.sees(**bar), "single < Catálogo from grid Ctrl+K")
+
+    # 8. Library anime opened from Descargas stays on Biblioteca with single BackLink.
+    app.page("Descargas")
+    app.click(like="Tatami to Uchūsen,", role="Button", in_=series_of("A continuación"), right=True)
+    app.choose("Ver ficha")
+    app.until("library anime opened", lambda: app.sees("Tatami to Uchūsen", name="pageTitle"))
+    expect(app.js("tabs.currentIndex === 0"), "library anime opens in Biblioteca")
+    expect(app.sees("Volver a Descargas", role="Button") and not app.sees("Ir al catálogo"), "single BackLink in Library")
+
+
+@flow("catalog-return-layout", prepare=catalog_return_download)
+def catalog_return_layout(app):
+    """At minimum width (820x700), the dual back bar elides long origin names cleanly without
+    overflowing AnimeHero, keeps «Ir al catálogo» uncut, and maintains keyboard Tab order."""
+    long_title = "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
+    bar = {"name": "catalogBackBar"}
+    app.js("window.width = 820; window.height = 700")
+    app.settle()
+
+    # Open a library anime with a very long title, then cross into Catálogo.
+    app.anime(long_title)
+    app.anime("Mizu no Kioku")
+    app.until("Mizu with long origin", lambda: app.sees("Mizu no Kioku", name="pageTitle") and app.sees(**bar))
+
+    hero_box = app.find(type="AnimeHero")[0]["box"]
+    bar_box = app.find(**bar)[0]["box"]
+    origin_box = app.find(f"Volver a {long_title}", role="Button", in_=bar)[0]["box"]
+    catalog_box = app.find("Ir al catálogo", role="Button", in_=bar)[0]["box"]
+    poster_box = app.find(type="Picture", in_={"type": "AnimeHero"})[0]["box"]
+
+    expect(bar_box[0] >= hero_box[0] - 1, f"bar left aligned with hero: bar={bar_box}, hero={hero_box}")
+    expect(
+        bar_box[0] + bar_box[2] <= hero_box[0] + hero_box[2] + 1,
+        f"bar stays inside narrow hero width: bar={bar_box}, hero={hero_box}",
+    )
+    expect(
+        origin_box[0] + origin_box[2] <= catalog_box[0] + 1,
+        f"origin and catalog buttons do not overlap: origin={origin_box}, catalog={catalog_box}",
+    )
+    expect(
+        bar_box[1] + bar_box[3] <= poster_box[1] + 1,
+        f"bar stays clear above poster: bar={bar_box}, poster={poster_box}",
+    )
+    expect(origin_box[2] <= 341, f"long origin capped cleanly at 340px, not {origin_box[2]}")
+    expect(
+        not app.js("contentItem.cut", label="Ir al catálogo", role="Button", in_=bar),
+        "«Ir al catálogo» text stays uncut at 820x700",
+    )
+
+    # Keyboard Tab order: <origin> -> Ir al catálogo -> pageTitle, and Return on Ir al catálogo pops cleanly.
+    app.js("forceActiveFocus(Qt.TabFocusReason)", label=f"Volver a {long_title}", role="Button", in_=bar)
+    first = app.focus()
+    expect(f"Volver a {long_title}" in first["labels"] and first["framed"], f"origin focused and framed: {first}")
+    app.key("Tab")
+    second = app.focus()
+    expect("Ir al catálogo" in second["labels"] and second["framed"], f"Tab goes to Ir al catálogo: {second}")
+    app.key("Tab")
+    third = app.focus()
+    expect("Mizu no Kioku" in third["labels"] and third["framed"], f"Tab goes to page title next: {third}")
+    app.key("Shift+Tab")
+    expect("Ir al catálogo" in app.focus()["labels"], "Shift+Tab returns to Ir al catálogo")
+    app.key("Return")
+    app.until("Return on Ir al catálogo opens catalog grid", lambda: app.js("catalogPage.depth === 1"))
+    after = app.focus()
+    expect(after is not None and after["shown"], f"keyboard focus stays on a visible control after pop: {after}")
+
+
 # ---- The app's own, shorter: after the long ones, they fill the free turns
 
 for _name, _stand in {
