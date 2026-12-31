@@ -681,6 +681,41 @@ private slots:
         QVERIFY(!player_->isTracking());
     }
 
+    // An external player with no valid executable fails cleanly with guidance instead of falling
+    // back to the system player, and a configured manual path is passed directly to the launcher.
+    void failsWithoutExecutableAndUsesManualPath() {
+        QString launched_program;
+        settings_ = {.kind = PlayerKind::App,
+                     .app = platform::PlayerApp{.id = platform::PlayerId::Vlc, .program = {}},
+                     .startPlayer = [&](const QString& program, const QStringList& arguments) {
+                         launched_program = program;
+                         started_.append(arguments);
+                         return std::optional<qint64>(QCoreApplication::applicationPid());
+                     }};
+        open();
+
+        const auto missing = player_->play(request(1));
+        QVERIFY(!missing);
+        QCOMPARE(
+            missing.error(),
+            QStringLiteral("No se encuentra VLC. Indica su ejecutable en Ajustes › Reproducción."));
+        QVERIFY(launched_program.isEmpty());
+        QVERIFY(!player_->isTracking());
+        QCOMPARE(episode(1).state, library::WatchState::Unwatched);
+
+        settings_.app.reset();
+        const auto unset = player_->play(request(1));
+        QVERIFY(!unset);
+        QVERIFY(unset.error().contains(QStringLiteral("Ajustes › Reproducción")));
+        QVERIFY(launched_program.isEmpty());
+
+        const auto manual_vlc = root_->filePath(QStringLiteral("portable/vlc.exe"));
+        settings_.app = platform::PlayerApp{.id = platform::PlayerId::Vlc, .program = manual_vlc};
+        QVERIFY(player_->play(request(1)));
+        QCOMPARE(launched_program, manual_vlc);
+        QVERIFY(player_->isTracking());
+    }
+
     // A file deleted after the list was made is skipped by the player, and one deleted before is
     // not in it.
     void goesOnPastADeletedFile() {

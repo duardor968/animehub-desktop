@@ -5,7 +5,7 @@ import contextlib
 import sqlite3
 from pathlib import Path
 
-from app import Failure, rows_of
+from app import WINDOWS, Failure, rows_of
 from anilist import RETURN
 from fixture import (JDOWNLOADER, connect_anilist, fill_disk, leave_for_later, link_device, lose_videos,
                      move_videos, other_disk, queue_more_than_fits, slugify, some_files, speeds, versions,
@@ -1114,6 +1114,34 @@ def settings(app, shot):
     app.click("Mejora de imagen (Anime4K)", type="SettingChoice")
     shot(app, "playback-anime4k-list")
     app.key("Esc")
+    auto_key = "potplayer" if WINDOWS else "vlc"
+    missing_key = "mpc-hc" if WINDOWS else "celluloid"
+    app.js(f"app.settings.player = '{auto_key}'")
+    app.settle()
+    shot(app, "playback-auto")
+    app.js(f"app.settings.player = '{missing_key}'")
+    app.settle()
+    shot(app, "playback-missing")
+    players_dir = app.profile / "players"
+    players_dir.mkdir(exist_ok=True)
+    bad_file = players_dir / ("vlc.exe" if WINDOWS else "vlc")
+    good_file = players_dir / ("mpc-hc64.exe" if WINDOWS else "celluloid")
+    for f in (bad_file, good_file):
+        f.write_text("#!/bin/sh\n", encoding="utf-8")
+        if not WINDOWS:
+            f.chmod(0o755)
+    app.send("pick-player", path=str(bad_file))
+    app.click("Elegir .exe…" if WINDOWS else "Elegir…", role="Button")
+    shot(app, "playback-error")
+    app.send("pick-player", path=str(good_file))
+    app.click("Elegir .exe…" if WINDOWS else "Elegir…", role="Button")
+    shot(app, "playback-manual")
+    good_file.unlink()
+    app.js("app.settings.refreshPlayers()")
+    app.settle()
+    shot(app, "playback-manual-missing")
+    app.js(f"app.settings.resetPlayerExecutable('{missing_key}'); app.settings.player = 'mpv'")
+    app.settle()
     app.js("openAt('network')", name="settingsDialog")
     app.click("Proxy manual")
     app.click("SOCKS5")

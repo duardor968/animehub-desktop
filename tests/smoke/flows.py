@@ -4965,6 +4965,137 @@ def preferences(app):
     expect(not app.sees(name="settingsDialog"), "Esc to close Novedades and then Ajustes")
 
 
+@flow("playback-manual")
+def playback_manual(app):
+    """Undetected supported players in Reproducción: group header skipped by keyboard and clicks,
+    single amber warning on the executable row, strict mismatch validation, manual link, missing
+    saved file recovery, and reset back to auto-detection or missing."""
+    def make_exec(name):
+        folder = app.profile / "players"
+        folder.mkdir(exist_ok=True)
+        path = folder / name
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+        if not WINDOWS:
+            path.chmod(0o755)
+        return path
+
+    target_key, target_name = ("mpc-hc", "MPC-HC") if WINDOWS else ("celluloid", "Celluloid")
+    auto_key, auto_name = ("potplayer", "PotPlayer") if WINDOWS else ("vlc", "VLC")
+    choose_btn = "Elegir .exe…" if WINDOWS else "Elegir…"
+    change_btn = "Cambiar .exe…" if WINDOWS else "Cambiar…"
+
+    target_exec = make_exec("mpc-hc64.exe" if WINDOWS else "celluloid")
+    other_exec = make_exec("vlc.exe" if WINDOWS else "vlc")
+    auto_custom_exec = make_exec("PotPlayerMini64.exe" if WINDOWS else "vlc")
+    bad_exec = make_exec("notepad.exe" if WINDOWS else "notepad")
+
+    settings_page(app, "Reproducción")
+    expect(not app.sees(like="Ejecutable de "), "no executable row for mpv")
+
+    # Dropdown lists Compatibles (no detectados) with undetected players below it.
+    app.click("Reproductor", type="SettingChoice")
+    expect(app.sees("Compatibles (no detectados)"), "the undetected section header")
+    expect(app.sees(like=f"{target_name}. No detectado · indicar ejecutable"),
+           "the undetected player under the header")  # fmt: skip
+
+    # Clicking the non-selectable header does nothing and keeps the current selection.
+    app.press("Compatibles (no detectados)")
+    expect(app.js("app.settings.player") == "mpv", "clicking header never selects it")
+    app.key("Esc")
+
+    # Keyboard navigation skips the header cleanly (both popup closed and popup open).
+    app.js("app.settings.player = 'system'")
+    app.settle()
+    expect(not app.sees(like="Ejecutable de "), "no executable row for system player")
+    app.js("forceActiveFocus(Qt.TabFocusReason)", label="Reproductor", type="SettingChoice")
+    app.key("Down")
+    expect(app.js("app.settings.player") == target_key,
+           f"Down from system skips header to {target_key}, got {app.js('app.settings.player')}")
+    app.key("Up")
+    expect(app.js("app.settings.player") == "system", "Up skips header back to system")
+
+    # Popup open: Down skips header onto the first undetected player, Up skips back, Return picks.
+    app.click("Reproductor", type="SettingChoice")
+    app.key("Down")
+    expect(app.js("highlightedIndex", label="Reproductor", type="SettingChoice")
+           == app.js("players.findIndex(p => p.key === '" + target_key + "')",
+                     type="PlaybackSettingsPage"),
+           "Down inside open popup skips header")  # fmt: skip
+    app.key("Up")
+    expect(app.js("highlightedIndex", label="Reproductor", type="SettingChoice")
+           == app.js("players.findIndex(p => p.key === 'system')",
+                     type="PlaybackSettingsPage"),
+           "Up inside open popup skips header")  # fmt: skip
+    app.key("Down", "Return")
+    app.until("undetected player chosen and preserved",
+              lambda: app.js("app.settings.player") == target_key)  # fmt: skip
+
+    # Amber warning appears ONCE on Ejecutable de <player>, NOT duplicated on Reproductor row.
+    expect(app.sees("Guarda el minuto y sigue con los siguientes episodios"),
+           "Reproductor row keeps capability text")  # fmt: skip
+    expect(app.sees(f"Ejecutable de {target_name}"), "executable row heading")
+    expect(app.sees("No detectado · elige su ejecutable para usarlo"), "missing executable detail")
+    expect(app.sees(choose_btn, role="Button"), "primary choose button")
+    expect(not app.sees("Restablecer", role="Button"), "no reset button before manual path")
+
+    # Mismatch error via real button click + injected picker.
+    app.send("pick-player", path=str(other_exec))
+    app.click(choose_btn, role="Button")
+    expect(app.sees(f"Ese ejecutable corresponde a VLC, no a {target_name}."),
+           "exact player mismatch inline error")  # fmt: skip
+    expect(app.js("app.settings.playerExecutable.state") == "missing", "still unlinked after mismatch")
+
+    # Unrecognized executable error.
+    app.send("pick-player", path=str(bad_exec))
+    app.click(choose_btn, role="Button")
+    expect(app.sees(f"Ese archivo no corresponde a {target_name}."), "unrecognized file error")
+
+    # Valid executable accepted and persisted.
+    app.send("pick-player", path=str(target_exec))
+    app.click(choose_btn, role="Button")
+    app.until("manual path active", lambda: app.js("app.settings.playerExecutable.state") == "manual")
+    expect(not app.sees(f"Ese archivo no corresponde a {target_name}."), "error cleared on valid pick")
+    expect(app.sees(like="Ruta manual · "), "manual path detail")
+    expect(app.sees(change_btn, role="Button"), "button changes to Cambiar")
+    expect(app.sees("Restablecer", role="Button"), "Restablecer appears")
+
+    # Invalid pick after valid link shows error without overwriting saved path.
+    app.send("pick-player", path=str(bad_exec))
+    app.click(change_btn, role="Button")
+    expect(app.sees(f"Ese archivo no corresponde a {target_name}."), "error shown over existing manual")
+    expect(app.js("app.settings.playerExecutable.state") == "manual", "valid saved path preserved")
+
+    # Missing saved file (e.g. deleted / unplugged) shows amber warning with Elegir + Restablecer.
+    target_exec.unlink()
+    app.js("app.settings.refreshPlayers()")
+    app.until("manual-missing detected",
+              lambda: app.js("app.settings.playerExecutable.state") == "manual-missing")  # fmt: skip
+    expect(app.sees(like="No se encuentra el ejecutable guardado · "), "missing saved file warning")
+    expect(app.sees(choose_btn, role="Button") and app.sees("Restablecer", role="Button"),
+           "both choose and reset available when saved file is gone")  # fmt: skip
+
+    # Reset clears manual path and restores missing state.
+    app.click("Restablecer", role="Button")
+    app.until("back to missing", lambda: app.js("app.settings.playerExecutable.state") == "missing")
+    expect(not app.sees("Restablecer", role="Button"), "Restablecer hidden after reset")
+
+    # Auto-detected external player: shows detected path, accepts manual override, resets to auto.
+    app.js(f"app.settings.player = '{auto_key}'")
+    app.settle()
+    expect(app.sees(f"Ejecutable de {auto_name}"), "executable row for auto-detected player")
+    expect(app.sees(like="Detectado automáticamente · "), "auto-detected detail")
+    expect(app.sees(change_btn, role="Button") and not app.sees("Restablecer", role="Button"),
+           "Cambiar only for auto-detected")  # fmt: skip
+    app.send("pick-player", path=str(auto_custom_exec))
+    app.click(change_btn, role="Button")
+    app.until("auto player overridden manually",
+              lambda: app.js("app.settings.playerExecutable.state") == "manual")  # fmt: skip
+    app.click("Restablecer", role="Button")
+    app.until("auto detection restored after reset",
+              lambda: app.js("app.settings.playerExecutable.state") == "auto")  # fmt: skip
+    expect(app.sees(like="Detectado automáticamente · "), "auto path shown again")
+
+
 def settings_page(app, name):
     app.key("Ctrl+,")
     app.click(name, in_=rows_of("Categorías"))

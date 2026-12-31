@@ -747,7 +747,8 @@ private slots:
         QVERIFY(stored);
     }
 
-    // The players found on this computer, between mpv and the system's.
+    // The players found on this computer, between mpv and the system's, followed by undetected
+    // platform-supported players under a non-selectable header.
     void offersThePlayersFound() {
         QTemporaryDir root;
         QVERIFY(root.isValid());
@@ -765,56 +766,108 @@ private slots:
             }
             return std::pair(keys, names);
         };
-        // What the list says each one does, beside its name.
-        const auto details = [&settings] {
-            QStringList texts;
+        const auto optionOf = [&settings](const QString& key) -> QVariantMap {
             for (const auto& option : settings.playerOptions()) {
-                texts.append(option.toMap().value(QStringLiteral("detail")).toString());
+                const auto map = option.toMap();
+                if (!map.value(QStringLiteral("header")).toBool() &&
+                    map.value(QStringLiteral("key")).toString() == key) {
+                    return map;
+                }
             }
-            return texts;
+            return {};
         };
         const auto follows =
             QStringLiteral("Guarda el minuto y sigue con los siguientes episodios");
         const auto opens = QStringLiteral("Abrir un episodio lo marca como visto");
+        const auto undetected_detail = QStringLiteral("No detectado · indicar ejecutable");
 #ifdef Q_OS_WIN
         const auto bundled = QStringLiteral("Incluido (mpv)");
 #else
         const auto bundled = QStringLiteral("mpv");
 #endif
-        QCOMPARE(offered().first, (QStringList{QStringLiteral("mpv"), QStringLiteral("system")}));
-        QCOMPARE(offered().second,
-                 (QStringList{bundled, QStringLiteral("Aplicación predeterminada")}));
-        QCOMPARE(details(), (QStringList{follows, opens}));
-        settings.setPlayer(QStringLiteral("vlc")); // not there
-        QCOMPARE(settings.player(), QStringLiteral("mpv"));
-        QCOMPARE(settings.playerChoice().kind, PlayerKind::Bundled);
+        QStringList expected_keys{QStringLiteral("mpv"), QStringLiteral("system"), QString()};
+        QStringList expected_names{bundled, QStringLiteral("Aplicación predeterminada"),
+                                   QStringLiteral("Compatibles (no detectados)")};
+        for (const auto id : platform::supportedPlayers()) {
+            expected_keys.append(platform::playerKey(id));
+            expected_names.append(platform::playerName(id));
+        }
+        QCOMPARE(offered().first, expected_keys);
+        QCOMPARE(offered().second, expected_names);
+        QVERIFY(settings.playerOptions().at(2).toMap().value(QStringLiteral("header")).toBool());
+        QCOMPARE(optionOf(QStringLiteral("mpv")).value(QStringLiteral("detail")).toString(),
+                 follows);
+        QCOMPARE(optionOf(QStringLiteral("system")).value(QStringLiteral("detail")).toString(),
+                 opens);
+        QCOMPARE(optionOf(QStringLiteral("vlc")).value(QStringLiteral("detail")).toString(),
+                 undetected_detail);
+        QCOMPARE(optionOf(QStringLiteral("vlc")).value(QStringLiteral("rowDetail")).toString(),
+                 follows);
+        QCOMPARE(optionOf(QStringLiteral("vlc")).value(QStringLiteral("ready")).toBool(), false);
 
-        // Installed since: seen once looked for again.
+        // Header key and unknown keys are rejected; undetected supported players are selectable
+        // and stay selected instead of snapping back to "system".
+        settings.setPlayer(QString());
+        QCOMPARE(settings.player(), QStringLiteral("mpv"));
+        settings.setPlayer(QStringLiteral("unknown-player"));
+        QCOMPARE(settings.player(), QStringLiteral("mpv"));
+        settings.setPlayer(QStringLiteral("vlc"));
+        QCOMPARE(settings.player(), QStringLiteral("vlc"));
+        const auto missing_choice = settings.playerChoice();
+        QCOMPARE(missing_choice.kind, PlayerKind::App);
+        QVERIFY(missing_choice.app.has_value());
+        QCOMPARE(missing_choice.app->id, PlayerId::Vlc);
+        QVERIFY(missing_choice.app->program.isEmpty());
+
+        // Installed since: ready players move ahead of "system", only the missing ones remain
+        // under the undetected header.
         installed = {{.id = PlayerId::PotPlayer, .program = QStringLiteral("p.exe")},
                      {.id = PlayerId::Vlc, .program = QStringLiteral("v.exe")},
                      {.id = PlayerId::Showtime, .program = QStringLiteral("s")}};
         QSignalSpy players(&settings, &AppSettings::playersChanged);
         settings.refreshPlayers();
         QCOMPARE(players.size(), 1);
-        QCOMPARE(offered().first, (QStringList{QStringLiteral("mpv"), QStringLiteral("potplayer"),
-                                               QStringLiteral("vlc"), QStringLiteral("showtime"),
-                                               QStringLiteral("system")}));
-        QCOMPARE(details(),
-                 (QStringList{follows, follows, follows,
-                              QStringLiteral("Guarda el minuto, con un solo episodio cada vez"),
-                              opens}));
-        settings.setPlayer(QStringLiteral("vlc"));
-        QCOMPARE(settings.player(), QStringLiteral("vlc"));
+        const auto keys_after = offered().first;
+        const auto sys_index = keys_after.indexOf(QStringLiteral("system"));
+        QVERIFY(sys_index > 0);
+        QVERIFY(keys_after.indexOf(QStringLiteral("potplayer")) > 0 &&
+                keys_after.indexOf(QStringLiteral("potplayer")) < sys_index);
+        QVERIFY(keys_after.indexOf(QStringLiteral("vlc")) > 0 &&
+                keys_after.indexOf(QStringLiteral("vlc")) < sys_index);
+        QVERIFY(keys_after.indexOf(QStringLiteral("showtime")) > 0 &&
+                keys_after.indexOf(QStringLiteral("showtime")) < sys_index);
+        QCOMPARE(optionOf(QStringLiteral("showtime")).value(QStringLiteral("detail")).toString(),
+                 QStringLiteral("Guarda el minuto, con un solo episodio cada vez"));
+        QCOMPARE(optionOf(QStringLiteral("vlc")).value(QStringLiteral("ready")).toBool(), true);
         const auto choice = settings.playerChoice();
         QCOMPARE(choice.kind, PlayerKind::App);
         QVERIFY(choice.app && *choice.app == installed.at(1));
 
-        // Uninstalled: the next playback goes to the system's, and it is back if installed again.
-        const auto both = std::exchange(installed, {});
-        QCOMPARE(settings.playerChoice().kind, PlayerKind::System);
-        QCOMPARE(settings.player(), QStringLiteral("system"));
-        installed = both;
-        QCOMPARE(settings.playerChoice().kind, PlayerKind::App);
+        // Uninstalled: selection stays "vlc" with an empty program so playback fails cleanly,
+        // and once installed again it resolves back to the detected player.
+        const auto all_installed = std::exchange(installed, {});
+        const auto gone_choice = settings.playerChoice();
+        QCOMPARE(settings.player(), QStringLiteral("vlc"));
+        QCOMPARE(gone_choice.kind, PlayerKind::App);
+        QVERIFY(gone_choice.app && gone_choice.app->id == PlayerId::Vlc &&
+                gone_choice.app->program.isEmpty());
+        installed = all_installed;
+        const auto back_choice = settings.playerChoice();
+        QCOMPARE(back_choice.kind, PlayerKind::App);
+        QVERIFY(back_choice.app && *back_choice.app == installed.at(1));
+
+        // When every platform-supported player is ready, the undetected header disappears.
+        QList<PlayerApp> every_supported;
+        for (const auto id : platform::supportedPlayers()) {
+            every_supported.append({.id = id, .program = QStringLiteral("ok")});
+        }
+        installed = every_supported;
+        settings.refreshPlayers();
+        QVERIFY(std::ranges::none_of(settings.playerOptions(), [](const QVariant& option) {
+            return option.toMap().value(QStringLiteral("header")).toBool();
+        }));
+        installed = all_installed;
+        settings.refreshPlayers();
 
         // What 0.7.1 stored keeps its meaning.
         QSettings(path, QSettings::IniFormat)
@@ -824,6 +877,189 @@ private slots:
                                  .byDefault = [] { return std::optional<PlayerApp>(); }});
         QCOMPARE(updated.player(), QStringLiteral("potplayer"));
         QCOMPARE(updated.playerChoice().app->id, PlayerId::PotPlayer);
+
+        // A player from the other OS not present on this machine still falls back to "system".
+        const auto other_os_key =
+#ifdef Q_OS_WIN
+            QStringLiteral("celluloid");
+#else
+            QStringLiteral("potplayer");
+#endif
+        QSettings(path, QSettings::IniFormat)
+            .setValue(QStringLiteral("playback/player"), other_os_key);
+        AppSettings migrated(path, root.path());
+        migrated.setPlayerSource({.installed = [] { return QList<PlayerApp>{}; },
+                                  .byDefault = [] { return std::optional<PlayerApp>(); }});
+        QCOMPARE(migrated.player(), QStringLiteral("system"));
+    }
+
+    // Manual executable linking: validation, persistence, missing file recovery, reset, and
+    // injectable picker.
+    void configuresManualPlayerExecutables() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto make_exec = [&root](const QString& rel, bool executable = true) {
+            const auto file_path = root.filePath(rel);
+            QFile file(file_path);
+            if (!QDir().mkpath(QFileInfo(file_path).absolutePath()) ||
+                !file.open(QIODevice::WriteOnly)) {
+                qFatal("cannot create test executable");
+            }
+            file.write("#!/bin/sh\n");
+            file.setPermissions(executable
+                                    ? (QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)
+                                    : (QFile::ReadOwner | QFile::WriteOwner));
+            return QDir::cleanPath(QFileInfo(file_path).absoluteFilePath());
+        };
+#ifdef Q_OS_WIN
+        const auto vlc_exe = make_exec(QStringLiteral("portable/vlc/vlc.exe"));
+        const auto other_player_exe = make_exec(QStringLiteral("portable/mpc/mpc-hc64.exe"));
+        const auto other_player_name = QStringLiteral("MPC-HC");
+        const auto unknown_exe = make_exec(QStringLiteral("portable/notepad.exe"));
+        const auto auto_vlc_exe = make_exec(QStringLiteral("auto/vlc.exe"));
+#else
+        const auto vlc_exe = make_exec(QStringLiteral("portable/vlc/vlc"));
+        const auto other_player_exe = make_exec(QStringLiteral("portable/haruna/haruna"));
+        const auto other_player_name = QStringLiteral("Haruna");
+        const auto unknown_exe = make_exec(QStringLiteral("portable/notepad"));
+        const auto non_exec_vlc = make_exec(QStringLiteral("portable/noexec/vlc"), false);
+        const auto auto_vlc_exe = make_exec(QStringLiteral("auto/vlc"));
+#endif
+        const auto path = root.filePath(QStringLiteral("settings.ini"));
+        QList<PlayerApp> installed;
+        QString next_pick;
+        platform::PlayerId last_pick_id = PlayerId::Mpv;
+        int pick_calls = 0;
+        AppSettings settings(path, root.path());
+        settings.setPlayerSource({.installed = [&installed] { return installed; },
+                                  .byDefault = [] { return std::optional<PlayerApp>(); },
+                                  .pickExecutable =
+                                      [&](PlayerId id, const QString&) {
+                                          ++pick_calls;
+                                          last_pick_id = id;
+                                          return next_pick;
+                                      }});
+
+        // Not shown for mpv or system.
+        QVERIFY(settings.playerExecutable().isEmpty());
+        settings.setPlayer(QStringLiteral("system"));
+        QVERIFY(settings.playerExecutable().isEmpty());
+
+        // Undetected external player shows missing warning once.
+        settings.setPlayer(QStringLiteral("vlc"));
+        auto exec = settings.playerExecutable();
+        QCOMPARE(exec.value(QStringLiteral("key")).toString(), QStringLiteral("vlc"));
+        QCOMPARE(exec.value(QStringLiteral("state")).toString(), QStringLiteral("missing"));
+        QCOMPARE(exec.value(QStringLiteral("warning")).toBool(), true);
+        QCOMPARE(exec.value(QStringLiteral("hasCustomPath")).toBool(), false);
+        QCOMPARE(exec.value(QStringLiteral("detail")).toString(),
+                 QStringLiteral("No detectado · elige su ejecutable para usarlo"));
+        QCOMPARE(exec.value(QStringLiteral("error")).toString(), QString());
+
+        // Non-existent file rejected.
+        QVERIFY(!settings.setPlayerExecutable(QStringLiteral("vlc"),
+                                              root.filePath(QStringLiteral("missing/vlc.exe"))));
+        QCOMPARE(settings.playerExecutable().value(QStringLiteral("error")).toString(),
+                 QStringLiteral("No se encuentra el archivo elegido."));
+        QVERIFY(settings.playerPath(QStringLiteral("vlc")).isEmpty());
+
+#ifndef Q_OS_WIN
+        // Non-executable file rejected on Linux.
+        QVERIFY(!settings.setPlayerExecutable(QStringLiteral("vlc"), non_exec_vlc));
+        QCOMPARE(settings.playerExecutable().value(QStringLiteral("error")).toString(),
+                 QStringLiteral("El archivo elegido no tiene permisos de ejecución."));
+#endif
+
+        // Wrong player executable rejected with exact player mismatch message.
+        QVERIFY(!settings.setPlayerExecutable(QStringLiteral("vlc"), other_player_exe));
+        QCOMPARE(
+            settings.playerExecutable().value(QStringLiteral("error")).toString(),
+            QStringLiteral("Ese ejecutable corresponde a %1, no a VLC.").arg(other_player_name));
+        QVERIFY(settings.playerPath(QStringLiteral("vlc")).isEmpty());
+        QVERIFY(settings.playerPath(QStringLiteral("mpc-hc")).isEmpty());
+        QVERIFY(settings.playerPath(QStringLiteral("haruna")).isEmpty());
+
+        // Unrecognized file rejected.
+        QVERIFY(!settings.setPlayerExecutable(QStringLiteral("vlc"), unknown_exe));
+        QCOMPARE(settings.playerExecutable().value(QStringLiteral("error")).toString(),
+                 QStringLiteral("Ese archivo no corresponde a VLC."));
+
+        // Injectable picker: cancel changes nothing.
+        next_pick.clear();
+        QVERIFY(!settings.choosePlayerExecutable(QStringLiteral("vlc")));
+        QCOMPARE(pick_calls, 1);
+        QCOMPARE(last_pick_id, PlayerId::Vlc);
+
+        // Injectable picker: valid executable accepted, persisted, clears error, and moves VLC
+        // into ready options.
+        next_pick = vlc_exe;
+        QSignalSpy players_spy(&settings, &AppSettings::playersChanged);
+        QVERIFY(settings.choosePlayerExecutable(QStringLiteral("vlc")));
+        QCOMPARE(pick_calls, 2);
+        QCOMPARE(players_spy.size(), 1);
+        exec = settings.playerExecutable();
+        QCOMPARE(exec.value(QStringLiteral("state")).toString(), QStringLiteral("manual"));
+        QCOMPARE(exec.value(QStringLiteral("warning")).toBool(), false);
+        QCOMPARE(exec.value(QStringLiteral("hasCustomPath")).toBool(), true);
+        QCOMPARE(exec.value(QStringLiteral("error")).toString(), QString());
+        QCOMPARE(exec.value(QStringLiteral("detail")).toString(),
+                 QStringLiteral("Ruta manual · %1").arg(QDir::toNativeSeparators(vlc_exe)));
+        const auto manual_choice = settings.playerChoice();
+        QCOMPARE(manual_choice.kind, PlayerKind::App);
+        QVERIFY(manual_choice.app && manual_choice.app->id == PlayerId::Vlc &&
+                manual_choice.app->program == vlc_exe);
+        QCOMPARE(QSettings(path, QSettings::IniFormat)
+                     .value(QStringLiteral("playback/playerPaths/vlc"))
+                     .toString(),
+                 vlc_exe);
+
+        // A later invalid pick reports an error without overwriting the valid saved path.
+        QVERIFY(!settings.setPlayerExecutable(QStringLiteral("vlc"), unknown_exe));
+        QCOMPARE(settings.playerPath(QStringLiteral("vlc")), vlc_exe);
+        QCOMPARE(settings.playerChoice().app->program, vlc_exe);
+        QCOMPARE(settings.playerExecutable().value(QStringLiteral("error")).toString(),
+                 QStringLiteral("Ese archivo no corresponde a VLC."));
+
+        // Reopening settings preserves the manual selection and path.
+        AppSettings reopened(path, root.path());
+        reopened.setPlayerSource({.installed = [] { return QList<PlayerApp>{}; },
+                                  .byDefault = [] { return std::optional<PlayerApp>(); }});
+        QCOMPARE(reopened.player(), QStringLiteral("vlc"));
+        QCOMPARE(reopened.playerChoice().app->program, vlc_exe);
+
+        // Missing saved file (e.g. USB unplugged): reports manual-missing and fails closed even
+        // when auto-detected VLC is present.
+        installed = {{.id = PlayerId::Vlc, .program = auto_vlc_exe}};
+        QVERIFY(QFile::remove(vlc_exe));
+        settings.refreshPlayers();
+        exec = settings.playerExecutable();
+        QCOMPARE(exec.value(QStringLiteral("state")).toString(), QStringLiteral("manual-missing"));
+        QCOMPARE(exec.value(QStringLiteral("warning")).toBool(), true);
+        QCOMPARE(exec.value(QStringLiteral("hasCustomPath")).toBool(), true);
+        QCOMPARE(exec.value(QStringLiteral("detail")).toString(),
+                 QStringLiteral("No se encuentra el ejecutable guardado · %1")
+                     .arg(QDir::toNativeSeparators(vlc_exe)));
+        QVERIFY(settings.playerChoice().app->program.isEmpty());
+
+        // Reset clears manual path and restores auto-detection when installed.
+        settings.resetPlayerExecutable(QStringLiteral("vlc"));
+        QVERIFY(settings.playerPath(QStringLiteral("vlc")).isEmpty());
+        QVERIFY(!QSettings(path, QSettings::IniFormat)
+                     .contains(QStringLiteral("playback/playerPaths/vlc")));
+        exec = settings.playerExecutable();
+        QCOMPARE(exec.value(QStringLiteral("state")).toString(), QStringLiteral("auto"));
+        QCOMPARE(exec.value(QStringLiteral("warning")).toBool(), false);
+        QCOMPARE(exec.value(QStringLiteral("hasCustomPath")).toBool(), false);
+        QCOMPARE(exec.value(QStringLiteral("detail")).toString(),
+                 QStringLiteral("Detectado automáticamente · %1")
+                     .arg(QDir::toNativeSeparators(auto_vlc_exe)));
+        QCOMPARE(settings.playerChoice().app->program, auto_vlc_exe);
+
+        // Without auto-detection, reset returns to the undetected state.
+        installed.clear();
+        settings.refreshPlayers();
+        QCOMPARE(settings.playerExecutable().value(QStringLiteral("state")).toString(),
+                 QStringLiteral("missing"));
     }
 
     // The system's player, when it can be followed and is not the one in use: offered once.
@@ -857,7 +1093,14 @@ private slots:
         QCOMPARE(suggested(QStringLiteral("text")),
                  QStringLiteral("VLC es tu reproductor predeterminado"));
         // The system's option is that player: it says what it does there.
-        QCOMPARE(settings.playerOptions().last().toMap().value(QStringLiteral("detail")).toString(),
+        QString system_detail;
+        for (const auto& option : settings.playerOptions()) {
+            const auto map = option.toMap();
+            if (map.value(QStringLiteral("key")).toString() == u"system") {
+                system_detail = map.value(QStringLiteral("detail")).toString();
+            }
+        }
+        QCOMPARE(system_detail,
                  QStringLiteral("VLC · Guarda el minuto y sigue con los siguientes episodios"));
         QCOMPARE(suggested(QStringLiteral("action")), QStringLiteral("Usar VLC"));
         QCOMPARE(suggested(QStringLiteral("dismiss")), QStringLiteral("No volver a mostrar"));
@@ -865,13 +1108,15 @@ private slots:
         QCOMPARE(settings.player(), QStringLiteral("vlc"));
         QVERIFY(settings.playerSuggestion().isEmpty());
 
-        // The choice and its suggestion are what a view reads again, once each.
+        // The choice, its executable state, and its suggestion are what a view reads again, once
+        // each.
         {
             SettingsSignals spy(settings);
             settings.setPlayer(QStringLiteral("system"));
             QCOMPARE(spy.count("playerChanged"), 1);
             QCOMPARE(spy.count("playerSuggestionChanged"), 1);
-            QCOMPARE(spy.size(), 2);
+            QCOMPARE(spy.count("playerExecutableChanged"), 1);
+            QCOMPARE(spy.size(), 3);
         }
 
         // Answered: not again for the same player, not even back in mpv or after a restart; for a

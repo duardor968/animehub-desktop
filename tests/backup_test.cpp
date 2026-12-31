@@ -660,6 +660,7 @@ private slots:
             settings.setValue(u"proxy/username"_s, u"SECRETUSER"_s);
             settings.setValue(u"jdownloader/device"_s, u"SECRETJD"_s);
             settings.setValue(u"jdownloader/executable"_s, u"C:/SECRETEXE"_s);
+            settings.setValue(u"playback/playerPaths/vlc"_s, u"C:/SECRETPLAYER/vlc.exe"_s);
             settings.setValue(u"remote/profileFingerprint"_s, u"SECRETPRINT"_s);
             settings.setValue(u"ui/window/width"_s, 777);
             settings.setValue(u"downloads/dubbed"_s, true);
@@ -683,10 +684,13 @@ private slots:
             QSettings settings(other, QSettings::IniFormat);
             settings.setValue(u"downloads/directory"_s, u"E:/Anime"_s);
             settings.setValue(u"downloads/concurrent"_s, 5);
+            settings.setValue(u"playback/playerPaths/vlc"_s, u"E:/Portable/VLC/vlc.exe"_s);
         }
         QVERIFY(writeSettings(other, made->settings));
         const QSettings restored(other, QSettings::IniFormat);
         QCOMPARE(restored.value(u"downloads/directory"_s).toString(), u"E:/Anime"_s);
+        QCOMPARE(restored.value(u"playback/playerPaths/vlc"_s).toString(),
+                 u"E:/Portable/VLC/vlc.exe"_s);
         QVERIFY(!restored.contains(u"downloads/concurrent"_s));
         QCOMPARE(restored.value(u"downloads/dubbed"_s).toBool(), true);
         QVERIFY(restored.contains(u"downloads/disabledProviders"_s));
@@ -721,7 +725,7 @@ private slots:
             u"ui/downloads/queueFolded"_s,    u"ui/downloads/completedFolded"_s,
             u"ui/downloads/activeFolded"_s,   u"playback/playerSuggestionAnswered"_s};
         const QStringList this_pc_groups{u"proxy/"_s, u"jdownloader/"_s, u"remote/"_s,
-                                         u"ui/window/"_s};
+                                         u"ui/window/"_s, u"playback/playerPaths/"_s};
         QStringList keys;
         const auto collect = [&keys](const QString& file, const QString& pattern,
                                      const QString& prefix) {

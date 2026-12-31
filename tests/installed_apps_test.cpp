@@ -100,11 +100,24 @@ private slots:
                               PlayerId::MpcBe, PlayerId::Celluloid, PlayerId::Haruna,
                               PlayerId::SmPlayer, PlayerId::Clapper, PlayerId::Showtime}) {
             QVERIFY(!playerName(id).isEmpty());
-            keys.append(playerKey(id));
+            const auto key = playerKey(id);
+            QCOMPARE(playerFromKey(key), std::optional(id));
+            keys.append(key);
         }
         QCOMPARE(keys.removeDuplicates(), 0);
         QVERIFY(!keys.contains(QStringLiteral("system")));
         QVERIFY(!keys.contains(QString()));
+        QVERIFY(!playerFromKey(QString()));
+        QVERIFY(!playerFromKey(QStringLiteral("system")));
+        QVERIFY(!playerFromKey(QStringLiteral("unknown")));
+#ifdef Q_OS_WIN
+        QCOMPARE(supportedPlayers(), (QList<PlayerId>{PlayerId::PotPlayer, PlayerId::Vlc,
+                                                      PlayerId::MpcHc, PlayerId::MpcBe}));
+#else
+        QCOMPARE(supportedPlayers(),
+                 (QList<PlayerId>{PlayerId::Vlc, PlayerId::Celluloid, PlayerId::Haruna,
+                                  PlayerId::SmPlayer, PlayerId::Clapper, PlayerId::Showtime}));
+#endif
     }
 
 #ifdef Q_OS_WIN
@@ -140,6 +153,28 @@ private slots:
         write(user + QStringLiteral("DAUM\\PotPlayer64"), QStringLiteral("ProgramPath"), vlc);
         QVERIFY(of(PlayerId::MpcHc) != home_cinema);
         QVERIFY(of(PlayerId::PotPlayer) != vlc);
+    }
+
+    void identifiesManualExecutables() {
+        const auto vlc = addFile(QStringLiteral("portable/vlc.exe"));
+        const auto pot = addFile(QStringLiteral("portable/PotPlayerMini64.exe"));
+        const auto hc = addFile(QStringLiteral("portable/mpc-hc64.exe"));
+        const auto be = addFile(QStringLiteral("portable/mpc-be64.exe"));
+        const auto mpv = addFile(QStringLiteral("portable/mpv.exe"));
+        const auto other = addFile(QStringLiteral("portable/notepad.exe"));
+        const auto txt = addFile(QStringLiteral("portable/vlc.txt"));
+        QVERIFY(QDir().mkpath(root_->filePath(QStringLiteral("portable/dir/vlc.exe"))));
+
+        QCOMPARE(identifyPlayerExecutable(vlc), std::optional(PlayerId::Vlc));
+        QCOMPARE(identifyPlayerExecutable(pot), std::optional(PlayerId::PotPlayer));
+        QCOMPARE(identifyPlayerExecutable(hc), std::optional(PlayerId::MpcHc));
+        QCOMPARE(identifyPlayerExecutable(be), std::optional(PlayerId::MpcBe));
+        QCOMPARE(identifyPlayerExecutable(mpv), std::optional(PlayerId::Mpv));
+        QVERIFY(!identifyPlayerExecutable(other));
+        QVERIFY(!identifyPlayerExecutable(txt));
+        QVERIFY(!identifyPlayerExecutable(root_->filePath(QStringLiteral("portable/missing.exe"))));
+        QVERIFY(!identifyPlayerExecutable(root_->filePath(QStringLiteral("portable/dir/vlc.exe"))));
+        QVERIFY(!identifyPlayerExecutable(QString()));
     }
 #else
     void findsThePlayersOfTheirDesktopEntries() {
@@ -211,6 +246,35 @@ private slots:
         QVERIFY(QFile::remove(root_->filePath(QStringLiteral("bin/xdg-mime"))));
         qputenv("PATH", root_->filePath(QStringLiteral("bin")).toUtf8());
         QVERIFY(!defaultPlayer(QStringLiteral("mp4")));
+    }
+
+    void identifiesManualExecutables() {
+        const auto vlc = addFile(QStringLiteral("opt/vlc"));
+        const auto celluloid = addFile(QStringLiteral("opt/celluloid"));
+        const auto haruna = addFile(QStringLiteral("opt/Haruna-1.1.0.AppImage"));
+        const auto flatpak_export = addFile(QStringLiteral("opt/org.videolan.VLC"));
+        const auto other = addFile(QStringLiteral("opt/notepad"));
+        const auto non_exec = root_->filePath(QStringLiteral("opt/nonexec/vlc"));
+        QVERIFY(QDir().mkpath(QFileInfo(non_exec).absolutePath()));
+        {
+            QFile file(non_exec);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("#!/bin/sh\n");
+            file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+        }
+        const auto link = root_->filePath(QStringLiteral("opt/custom-player"));
+        QVERIFY(QFile::link(vlc, link));
+
+        QCOMPARE(identifyPlayerExecutable(vlc), std::optional(PlayerId::Vlc));
+        QCOMPARE(identifyPlayerExecutable(celluloid), std::optional(PlayerId::Celluloid));
+        QCOMPARE(identifyPlayerExecutable(haruna), std::optional(PlayerId::Haruna));
+        QCOMPARE(identifyPlayerExecutable(flatpak_export), std::optional(PlayerId::Vlc));
+        QCOMPARE(identifyPlayerExecutable(link), std::optional(PlayerId::Vlc));
+        QVERIFY(!identifyPlayerExecutable(other));
+        QVERIFY(!identifyPlayerExecutable(non_exec));
+        QVERIFY(!identifyPlayerExecutable(root_->filePath(QStringLiteral("opt/missing/vlc"))));
+        QVERIFY(!identifyPlayerExecutable(root_->filePath(QStringLiteral("opt"))));
+        QVERIFY(!identifyPlayerExecutable(QString()));
     }
 #endif
 };
