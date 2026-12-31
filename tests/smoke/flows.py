@@ -6143,6 +6143,126 @@ def list_search_long(app):
     searched_and_cleared(app, titles)
 
 
+def strip_featured_backdrop(_run, profile):
+    """The featured work has only a poster, with no wide backdrop."""
+    with sqlite3.connect(profile / "library.sqlite3") as db:
+        db.execute("UPDATE anime SET backdrop_url = '' WHERE slug = 'o'")
+    db.close()
+
+
+def unread_release_notes(_run, profile):
+    """An upgrade from 0.7.1 with 1.0.0 release notes still unread."""
+    (profile / "update-state.json").write_text(
+        json.dumps({"schemaVersion": 1, "lastSeenReleaseVersion": "0.7.1"}),
+        encoding="utf-8",
+    )
+
+
+def assert_offline_notice_above_featured(app, poster_only=False):
+    top_bar = app.js("Tokens.topBarHeight")
+    notice = app.find(type="OfflineNotice", in_=HOME)
+    featured = app.find(type="FeaturedCard", in_=HOME)
+    expect(notice and featured, f"both OfflineNotice and FeaturedCard on view: {notice}, {featured}")
+    notice_box, featured_box = notice[0]["box"], featured[0]["box"]
+    expect(notice_box[1] >= top_bar, f"OfflineNotice clear of top tabs ({top_bar}): {notice_box}")
+    expect(
+        notice_box[1] + notice_box[3] < featured_box[1],
+        f"OfflineNotice strictly above FeaturedCard: notice={notice_box}, featured={featured_box}",
+    )
+    if poster_only:
+        expect(app.js("pictured", type="FeaturedCard", in_=HOME), "poster shown beside title")
+        gap = featured_box[1] - (notice_box[1] + notice_box[3])
+        expect(12 <= gap <= 32, f"tight gap between notice and poster hero, not {gap}")
+        expect(featured_box[3] >= 180, f"poster height whole in FeaturedCard, not {featured_box[3]}")
+
+
+@flow("home-offline", variant="offline")
+def home_offline(app):
+    """When offline, the notice sits above the featured anime, clear of the top tabs."""
+    assert_offline_notice_above_featured(app, poster_only=False)
+
+
+@flow("home-poster-offline", variant="offline", prepare=strip_featured_backdrop)
+def home_poster_offline(app):
+    """Without a wide backdrop, the offline notice sits right above the poster hero with no blank void."""
+    assert_offline_notice_above_featured(app, poster_only=True)
+
+
+@flow("home-poster", prepare=strip_featured_backdrop)
+def home_poster(app):
+    """Without a wide backdrop, the poster hero starts right below the top bar, level with the agenda."""
+    top_bar = app.js("Tokens.topBarHeight")
+    featured = app.find(type="FeaturedCard", in_=HOME)
+    expect(featured, "FeaturedCard on view")
+    featured_box = featured[0]["box"]
+    expect(app.js("pictured", type="FeaturedCard", in_=HOME), "poster shown beside title")
+    expect(
+        top_bar + 16 <= featured_box[1] <= top_bar + 32,
+        f"poster hero tight below top bar ({top_bar}), not y={featured_box[1]}",
+    )
+    expect(featured_box[3] >= 180, f"poster height whole in FeaturedCard, not {featured_box[3]}")
+
+
+def verify_unread_changelog_clear(app, how, contrast=False):
+    if contrast:
+        app.send("contrast")
+        expect(app.js("Tokens.reducedMotion") and app.js("Tokens.fast") == 0, "reduced motion active")
+    gear = {"like": "Ajustes", "type": "ToolButton"}
+    expect(app.js("app.updater.hasUnreadReleaseNotes"), "unread release notes on startup")
+    expect(app.js("text", **gear) == "Ajustes · Novedades", "blue dot and tooltip on Settings gear")
+
+    app.key("Ctrl+,")
+    expect(app.sees("Acerca de, novedades sin leer", in_=rows_of("Categorías")), "blue dot on Acerca de")
+    app.click("Acerca de, novedades sin leer", in_=rows_of("Categorías"))
+    app.settle()
+    expect(app.sees(name="aboutUnreadIndicator"), "unread beacon on Novedades row")
+    expect(app.sees("Sin leer", in_={"name": "aboutReleaseNotesRow"}), "Sin leer label on Novedades row")
+
+    app.click(like="Ver las novedades")
+    app.settle()
+    expect(app.js("changelog().opened"), "Novedades dialog opened")
+    expect(app.js("app.updater.hasUnreadReleaseNotes"), "unread badge stays while reading")
+
+    if how == "button":
+        app.click(name="changelogCloseButton")
+    elif how == "esc":
+        app.key("Esc")
+    elif how == "outside":
+        app.step(at=[10, 10], ms=50)
+        app.step(button="down", ms=20)
+        app.step(button="up", ms=200)
+        app.settle()
+
+    app.until("unread release notes cleared", lambda: not app.js("app.updater.hasUnreadReleaseNotes"))
+    expect(app.js("app.updater.unreadReleaseBadge") == "", "badge text cleared")
+    expect(not app.sees(name="aboutUnreadIndicator"), "Novedades row unread beacon cleared")
+    expect(not app.sees("Acerca de, novedades sin leer", in_=rows_of("Categorías")), "Acerca de dot cleared")
+    expect(app.js("text", **gear) == "Ajustes (Ctrl+,)", "Settings gear dot cleared")
+    persisted = json.loads((app.profile / "update-state.json").read_text(encoding="utf-8"))
+    expect(
+        persisted.get("lastSeenReleaseVersion") == "1.0.0",
+        f"update-state.json persisted 1.0.0, not {persisted.get('lastSeenReleaseVersion')!r}",
+    )
+
+
+@flow("changelog-unread", prepare=unread_release_notes)
+def changelog_unread(app):
+    """Unread trail from Settings gear to Acerca de to Novedades clears completely on Cerrar."""
+    verify_unread_changelog_clear(app, "button")
+
+
+@flow("changelog-unread-esc", prepare=unread_release_notes)
+def changelog_unread_esc(app):
+    """Closing Novedades with Esc under contrast/reduced motion clears every unread indicator."""
+    verify_unread_changelog_clear(app, "esc", contrast=True)
+
+
+@flow("changelog-unread-outside", prepare=unread_release_notes)
+def changelog_unread_outside(app):
+    """Closing Novedades by clicking outside under contrast/reduced motion clears every indicator."""
+    verify_unread_changelog_clear(app, "outside", contrast=True)
+
+
 # ---- The app's own, shorter: after the long ones, they fill the free turns
 
 for _name, _stand in {
