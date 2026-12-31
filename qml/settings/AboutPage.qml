@@ -101,8 +101,25 @@ SettingsPage {
     SettingRow {
         objectName: "aboutReleaseNotesRow"
         label: "Novedades"
-        value: page.updater.unreadReleaseBadge
 
+        RowLayout {
+            objectName: "aboutUnreadIndicator"
+            visible: page.updater.hasUnreadReleaseNotes
+            Layout.rightMargin: 4
+            spacing: 7
+
+            Rectangle {
+                Layout.preferredWidth: 7
+                Layout.preferredHeight: 7
+                radius: 3.5
+                color: Tokens.accent
+            }
+            Label {
+                text: page.updater.unreadReleaseBadge
+                color: Tokens.accentText
+                font.weight: Font.DemiBold
+            }
+        }
         Button {
             text: "Ver"
             Accessible.name: "Ver las novedades"

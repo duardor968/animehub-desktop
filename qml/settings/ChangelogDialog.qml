@@ -27,7 +27,9 @@ ModalDialog {
     bottomPadding: 16
     onAboutToShow: notes.restart()
     onOpened: (versions.length > 0 ? list : closeButton).forceActiveFocus(InputModality.reason)
+    onAboutToHide: updater.markReleaseNotesSeen()
     onClosed: updater.markReleaseNotesSeen()
+    Component.onDestruction: if (opened || visible) updater.markReleaseNotesSeen()
 
     RowLayout {
         anchors.fill: parent
