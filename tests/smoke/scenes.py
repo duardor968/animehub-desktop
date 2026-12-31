@@ -1044,7 +1044,7 @@ def adding_button(app, shot):
         app.until("the notice", lambda: app.sees("Deshacer"))
         app.js("hide()", type="Toast")
         shot(app, f"{name}-added")
-        app.js("page.view.cancelSeries(true)", **ANIME)
+        app.js("page.view.cancelSeries()", **ANIME)
         app.settle()
 
 

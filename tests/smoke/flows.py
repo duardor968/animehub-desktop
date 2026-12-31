@@ -784,7 +784,7 @@ def anime_steady(app):
                     moved.append(f"{title} starts={starts} {step}: at {off}, {was[off[0]]} -> {now[off[0]]}")
             expect(len(said) > 1 or app.js("page.view.primaryText", **view).startswith("Ver"),
                    f"{title} to change as it downloads, not {said}")  # fmt: skip
-            app.js("page.view.cancelSeries(true)", **view)
+            app.js(f"app.downloads.cancelSeries('{slugify(title)}')")
             if app.sees(type="Toast"):
                 app.js("hide()", type="Toast")
             app.until("no bar", lambda: not app.js("app.downloads.barVisible"))
@@ -2169,7 +2169,7 @@ def anime_keyboard(app):
     app.key("Return")
     app.until("they are on their way", lambda: app.sees(like="Pausar", type="Button"))
     on("Pausar", "the keyboard on the button that took its place")
-    app.js("page.view.cancelSeries(true)", **list_)
+    app.js("app.downloads.cancelSeries('" + slugify("Ishi no Hana") + "')")
     app.until("none is", lambda: app.sees(like="Descargar todo", type="Button"))
     on("Descargar todo", "and back")
 
@@ -2940,7 +2940,7 @@ def undo_download(app):
     start()
     app.until("in line for its page", lambda: not held())
     app.anime(SECOND)
-    app.js("page.view.cancelSeries(true)", **rows_of("Episodios"))
+    app.js("page.view.cancelSeries()", **rows_of("Episodios"))
     app.until("cancelled", lambda: "queued" not in states(app, SECOND).values())
     expect(not app.sees("Deshacer"), "the notice gone with them")
     app.key("Ctrl+z")

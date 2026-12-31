@@ -2300,6 +2300,237 @@ private slots:
         }
     }
 
+    // While cancelling the series is asked about, only the downloads in that question are
+    // cancelled, and only if they are still in line.
+    void onlyTheSeriesDownloadsAskedAboutAreCancelled_data() {
+        QTest::addColumn<QString>("since");
+        for (const auto* since :
+             {"nothing", "added", "released from later", "started", "one left for later",
+              "all left for later", "one ended", "all ended", "all cancelled meanwhile",
+              "taken out and added again", "single episode", "single episode confirmed",
+              "opened another anime", "unprompted confirmed", "zero bytes cancels immediately"}) {
+            QTest::newRow(since) << QString::fromLatin1(since);
+        }
+    }
+    void onlyTheSeriesDownloadsAskedAboutAreCancelled() {
+        QFETCH(QString, since);
+        testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto stop = qScopeGuard([&f] { f.cleanup(); });
+        f.maxConcurrent = 1;
+        f.serveMegaApi();
+        const auto slug = testing::kFrieren;
+        f.resolveTo(testing::resolution({{"MEGA", testing::megaUrl()}}), slug);
+        f.resolveTo(testing::resolution({{"MEGA", testing::megaUrl()}}), testing::kBebop);
+        const bool single_work = since.startsWith(u"single episode");
+        if (single_work) {
+            library::AnimeRecord film;
+            film.slug = slug;
+            film.title = testing::titleOf(slug);
+            film.episodeCount = 1;
+            QVERIFY(f.library->saveSnapshot(film));
+        }
+        QVERIFY(f.library->setInLibrary(slug, true));
+        QList<api::Episode> eps;
+        for (int n = 1; n <= (single_work ? 1 : 4); ++n) {
+            eps.append({.id = QString::number(n), .number = static_cast<double>(n)});
+        }
+        QVERIFY(f.library->syncEpisodes(slug, eps, false));
+        QVERIFY(f.library->setInLibrary(testing::kBebop, true));
+        QVERIFY(f.library->syncEpisodes(testing::kBebop, {{.id = QStringLiteral("1"), .number = 1}},
+                                        false));
+
+        const bool with_failed = since == u"nothing" || since == u"added" ||
+                                 since == u"released from later" ||
+                                 since == u"zero bytes cancels immediately";
+        qint64 failed_id = 0;
+        if (with_failed) {
+            auto failed =
+                f.repository->create(slug, 3, testing::titleOf(slug), api::Audio::Sub,
+                                     downloads::TaskOrigin::Manual, f.episodePath(slug, 3));
+            QVERIFY(failed);
+            failed->state = TaskState::Failed;
+            failed->issue = downloads::TaskIssue::NoSource;
+            QVERIFY(f.repository->save(*failed));
+            failed_id = failed->id;
+        }
+        f.makeManager();
+
+        library::LibraryService service(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        AnimeView view(app::Services{*f.api, service, *f.manager, player, settings});
+        view.open(slug);
+        if (single_work) {
+            QVERIFY(view.single());
+        }
+
+        if (since == u"zero bytes cancels immediately") {
+            f.manager->setQueueRunning(false);
+            QVERIFY(f.enqueueMany(slug, {2}));
+            QVERIFY(f.manager->enqueueMany(slug, {4}, testing::titleOf(slug),
+                                           downloads::TaskOrigin::Manual, {}, std::nullopt,
+                                           downloads::EnqueuePolicy::EnqueueOnly));
+            const auto id2 = f.taskFor(slug, 2)->id;
+            const auto id4 = f.taskFor(slug, 4)->id;
+            QVERIFY(f.manager->task(id4)->held);
+            QSignalSpy asked(&view, &AnimeView::cancelConfirmationNeeded);
+            QSignalSpy for_good(&view, &AnimeView::doneForGood);
+            view.cancelSeries();
+            QCOMPARE(asked.size(), 0);
+            QCOMPARE(for_good.size(), 1);
+            QCOMPARE(f.manager->task(id2)->state, TaskState::Cancelled);
+            QCOMPARE(f.manager->task(failed_id)->state, TaskState::Cancelled);
+            QVERIFY(f.manager->task(id4)->held);
+            view.cancelSeries(); // only the held one remains: nothing cancelled
+            QCOMPARE(asked.size(), 0);
+            QCOMPARE(for_good.size(), 1);
+            QVERIFY(f.manager->task(id4)->held);
+            return;
+        }
+
+        f.engine->setAutoHold(64 * 1024, testing::megaEncrypted().size());
+        const bool with_second =
+            !single_work && since != u"all ended" && since != u"taken out and added again" &&
+            since != u"opened another anime" && since != u"unprompted confirmed";
+        QList<double> initial{1};
+        if (with_second) {
+            initial.append(2);
+        }
+        QVERIFY(f.enqueueMany(slug, initial));
+        QTRY_VERIFY_WITH_TIMEOUT(f.taskFor(slug, 1) && f.taskFor(slug, 1)->bytesDone > 0,
+                                 testing::kDownloadTestTimeout);
+        const auto id1 = f.taskFor(slug, 1)->id;
+        const auto id2 = with_second ? f.taskFor(slug, 2)->id : 0;
+        qint64 held_id = 0;
+        if (since == u"nothing" || since == u"released from later") {
+            QVERIFY(f.manager->enqueueMany(slug, {4}, testing::titleOf(slug),
+                                           downloads::TaskOrigin::Manual, {}, std::nullopt,
+                                           downloads::EnqueuePolicy::EnqueueOnly));
+            held_id = f.taskFor(slug, 4)->id;
+            QVERIFY(f.manager->task(held_id)->held);
+        }
+        qint64 bebop_id = 0;
+        if (since == u"opened another anime") {
+            QVERIFY(f.enqueueMany(testing::kBebop, {1}));
+            bebop_id = f.taskFor(testing::kBebop, 1)->id;
+        }
+        if (since == u"started") {
+            f.manager->pause(id1);
+            QTRY_COMPARE(f.manager->task(id1)->state, TaskState::Paused);
+        }
+
+        QSignalSpy asked(&view, &AnimeView::cancelConfirmationNeeded);
+        QSignalSpy for_good(&view, &AnimeView::doneForGood);
+        int count_when_asked = -1;
+        connect(&view, &AnimeView::cancelConfirmationNeeded, this,
+                [&](double, const QString&, const QString&) {
+                    count_when_asked = view.unfinishedCount();
+                });
+
+        if (since == u"unprompted confirmed") {
+            view.cancelSeries(true);
+            QCOMPARE(asked.size(), 0);
+            QCOMPARE(for_good.size(), 0);
+            const auto left = f.manager->activeTaskFor(slug, 1);
+            QVERIFY(left && left->id == id1 && left->inQueue());
+            return;
+        }
+
+        view.cancelSeries();
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(asked.first().at(0).toDouble(), -1.0);
+        QCOMPARE(for_good.size(), 0);
+        QCOMPARE(count_when_asked, 1 + (with_second ? 1 : 0) + (with_failed ? 1 : 0));
+
+        qint64 added_id = 0;
+        if (since == u"added") {
+            QVERIFY(f.enqueueMany(slug, {4}));
+            added_id = f.taskFor(slug, 4)->id;
+            QVERIFY(added_id > 0);
+        } else if (since == u"released from later") {
+            f.manager->release({held_id});
+            QVERIFY(!f.manager->task(held_id)->held);
+        } else if (since == u"started") {
+            f.manager->resume(id1);
+        } else if (since == u"one left for later") {
+            f.manager->moveToLater({id2});
+        } else if (since == u"all left for later") {
+            f.manager->moveToLater({id1, id2});
+        } else if (since == u"one ended" || since == u"all ended") {
+            f.engine->complete(f.engine->activeGids().first(), testing::megaEncrypted());
+            QTRY_COMPARE_WITH_TIMEOUT(f.manager->task(id1)->state, TaskState::Completed,
+                                      testing::kDownloadTestTimeout);
+        } else if (since == u"all cancelled meanwhile") {
+            f.manager->removeAll({id1, id2});
+        } else if (since == u"taken out and added again" || since == u"single episode") {
+            f.manager->cancel(id1);
+            QTRY_VERIFY(!f.manager->activeTaskFor(slug, 1));
+            QVERIFY(f.enqueueMany(slug, {1}));
+        } else if (since == u"opened another anime") {
+            view.open(testing::kBebop);
+        }
+
+        view.cancelSeries(true);
+
+        const bool cancels_anything = since == u"nothing" || since == u"added" ||
+                                      since == u"released from later" || since == u"started" ||
+                                      since == u"one left for later" || since == u"one ended" ||
+                                      since == u"single episode confirmed";
+        QCOMPARE(for_good.size(), cancels_anything ? 1 : 0);
+
+        if (since == u"nothing") {
+            QCOMPARE(f.manager->task(id1)->state, TaskState::Cancelled);
+            QCOMPARE(f.manager->task(id2)->state, TaskState::Cancelled);
+            QCOMPARE(f.manager->task(failed_id)->state, TaskState::Cancelled);
+            QVERIFY(f.manager->task(held_id)->held);
+            view.cancelSeries(true); // second confirm is a no-op
+            QCOMPARE(for_good.size(), 1);
+        } else if (since == u"added") {
+            QCOMPARE(f.manager->task(id1)->state, TaskState::Cancelled);
+            QCOMPARE(f.manager->task(id2)->state, TaskState::Cancelled);
+            QCOMPARE(f.manager->task(failed_id)->state, TaskState::Cancelled);
+            const auto survivor = f.manager->task(added_id);
+            QVERIFY(survivor && survivor->inQueue());
+        } else if (since == u"released from later") {
+            QCOMPARE(f.manager->task(id1)->state, TaskState::Cancelled);
+            QCOMPARE(f.manager->task(id2)->state, TaskState::Cancelled);
+            QCOMPARE(f.manager->task(failed_id)->state, TaskState::Cancelled);
+            const auto survivor = f.manager->task(held_id);
+            QVERIFY(survivor && survivor->inQueue());
+        } else if (since == u"started") {
+            QCOMPARE(f.manager->task(id1)->state, TaskState::Cancelled);
+            QCOMPARE(f.manager->task(id2)->state, TaskState::Cancelled);
+        } else if (since == u"one left for later") {
+            QCOMPARE(f.manager->task(id1)->state, TaskState::Cancelled);
+            const auto kept = f.manager->task(id2);
+            QVERIFY(kept && kept->held);
+        } else if (since == u"all left for later") {
+            QVERIFY(f.manager->task(id1)->held);
+            QVERIFY(f.manager->task(id2)->held);
+        } else if (since == u"one ended") {
+            QCOMPARE(f.manager->task(id1)->state, TaskState::Completed);
+            QVERIFY(QFile::exists(f.library->episode(slug, 1)->value().filePath));
+            QCOMPARE(f.manager->task(id2)->state, TaskState::Cancelled);
+        } else if (since == u"all ended") {
+            QCOMPARE(f.manager->task(id1)->state, TaskState::Completed);
+            QVERIFY(QFile::exists(f.library->episode(slug, 1)->value().filePath));
+        } else if (since == u"all cancelled meanwhile") {
+            QVERIFY(!f.manager->task(id1));
+            QVERIFY(!f.manager->task(id2));
+        } else if (since == u"taken out and added again" || since == u"single episode") {
+            const auto left = f.manager->activeTaskFor(slug, 1);
+            QVERIFY(left && left->id != id1 && left->inQueue());
+        } else if (since == u"single episode confirmed") {
+            QCOMPARE(f.manager->task(id1)->state, TaskState::Cancelled);
+        } else if (since == u"opened another anime") {
+            QVERIFY(f.manager->task(id1)->inQueue());
+            QVERIFY(f.manager->task(bebop_id)->inQueue());
+        }
+    }
+
     // The button that names how many downloads those; the watched ones are asked for apart.
     void theButtonDownloadsWhatItSays() {
         Fixture f;
