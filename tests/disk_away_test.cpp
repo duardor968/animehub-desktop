@@ -1903,8 +1903,9 @@ private slots:
         QTest::addColumn<QString>("what");
         for (const auto* what :
              {"play", "play of Descargas", "trash", "trash watched", "trash series", "show",
-              "show of Descargas", "folder", "folder of Descargas", "undo", "use the disk",
-              "use the disk of Descargas", "use the disk of Almacenamiento", "clean"}) {
+              "show of Descargas", "folder", "folder of Descargas", "undo", "undo of Descargas",
+              "undo a mark", "download", "use the disk", "use the disk of Descargas",
+              "use the disk of Almacenamiento", "clean"}) {
             QTest::newRow(what) << QString::fromLatin1(what);
         }
     }
@@ -1946,6 +1947,26 @@ private slots:
             QVERIFY(!QFile::exists(path));
             act = [&page] { page.undo(); };
             done = [&] { return isThere(kBebop, 1); };
+        } else if (what == u"undo of Descargas") {
+            app_->downloads.trashSeries(kBebop);
+            QVERIFY(!QFile::exists(path));
+            act = [this] { app_->downloads.undo(); };
+            done = [&] { return isThere(kBebop, 1); };
+        } else if (what == u"undo a mark") {
+            QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+            idle();
+            app_->pages[kFrieren]->markWatchedThrough(2);
+            QTRY_VERIFY(!isThere(kFrieren, 1));
+            act = [this] { app_->pages[kFrieren]->undo(); };
+            done = [this] { return isThere(kFrieren, 1); };
+        } else if (what == u"download") {
+            act = [&page] { page.download(3); };
+            done = [this] {
+                return isThere(kBebop, 3) &&
+                       std::ranges::count_if(f_.manager->tasks(), [](const auto& task) {
+                           return task.slug == kBebop && task.number == 3;
+                       }) == 1;
+            };
         } else if (what == u"clean") {
             QVERIFY(app_->library.markWatched(kBebop, 1));
             app_->storage.clean({kBebop});
@@ -1970,8 +1991,12 @@ private slots:
         quiet(); // nothing of before asks the disk
         const auto there = filesNow();
         disk_->hang();
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
         act();
         QTRY_COMPARE(awaited.size(), 1);
+        if (what != u"trash watched" && what != u"download") {
+            act(); // a second press while waiting does nothing twice
+        }
         QVERIFY(!done());
         QCOMPARE(filesNow(), there);
         QCOMPARE(disk_->answer(), 0);
@@ -1980,6 +2005,338 @@ private slots:
         QCOMPARE(app_->said, QStringList{});
         if (what.startsWith(u"trash")) {
             QCOMPARE(QFile::exists(pathOf(kBebop, 2)), what != u"trash series");
+        }
+    }
+
+    // Two asked for while the disk sleeps: the person changed their mind, and repeated clicks
+    // spawn no extra threads.
+    void theLastOneAskedForIsPlayed() {
+        quiet();
+        disk_->hang();
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        for (int press = 0; press < 5; ++press) {
+            app_->pages[kBebop]->play(1);
+        }
+        app_->pages[kDandadan]->play(1);
+        QTRY_COMPARE(disk_->waiting(), 2);
+        QCOMPARE(util::pool().activeThreadCount(), 2); // a click that is repeated takes no more
+        QCOMPARE(disk_->answer(), 0);
+        idle();
+        QCOMPARE(app_->played, QStringList{pathOf(kDandadan, 1)});
+    }
+
+    // What goes to the bin or comes back from it is done for each one asked for, none in the place
+    // of another.
+    void everythingAskedForIsDone() {
+        const QStringList paths{pathOf(kBebop, 1), pathOf(kDandadan, 1)};
+        const auto there = [&paths] {
+            return std::ranges::count_if(paths,
+                                         [](const auto& path) { return QFile::exists(path); });
+        };
+        const auto asleep = [this](const std::function<void()>& act) {
+            quiet();
+            disk_->hang();
+            const auto answer = qScopeGuard([this] { disk_->answer(); });
+            act();
+            QTRY_VERIFY(disk_->waiting() > 0);
+            QCOMPARE(disk_->answer(), 0);
+            idle();
+        };
+        auto& bebop = *app_->pages[kBebop];
+        auto& dandadan = *app_->pages[kDandadan];
+        asleep([&] {
+            bebop.trashFile(1);
+            dandadan.trashFile(1);
+        });
+        QCOMPARE(there(), 0);
+        auto& undos = app_->library.undos();
+        QSignalSpy delayed(&undos, &library::WaitingUndos::delayed);
+        QSignalSpy undone(&undos, &library::WaitingUndos::undone);
+        asleep([&] {
+            bebop.undo();
+            dandadan.undo();
+            QCOMPARE(delayed.size(), 2);
+            QVERIFY(undone.isEmpty()); // nothing says that it was taken back yet
+        });
+        QCOMPARE(undone.size(), 2);
+        QCOMPARE(there(), 2);
+        asleep([&] {
+            app_->downloads.trashSeries(kBebop);
+            app_->downloads.trashSeries(kDandadan);
+        });
+        QCOMPARE(there(), 0);
+        undone.clear();
+        delayed.clear();
+        asleep([&] {
+            app_->downloads.undo();
+            QCOMPARE(delayed.size(), 1);
+            QVERIFY(undone.isEmpty());
+        });
+        QCOMPARE(undone.size(), 1);
+        QCOMPARE(there(), 1); // the last one
+    }
+
+    // Something else was done while an undo waited for an unplugged sleeping disk: that is the last
+    // one now, and the waiting undo still comes back on its own once its disk is plugged back in.
+    void anUndoWithoutItsDiskTakesNobodysPlace_data() {
+        QTest::addColumn<bool>("onThePage");
+        QTest::newRow("on the page") << true;
+        QTest::newRow("in Descargas") << false;
+    }
+    void anUndoWithoutItsDiskTakesNobodysPlace() {
+        QFETCH(const bool, onThePage);
+        const auto path = pathOf(kBebop, 1);
+        auto& page = *app_->pages[kBebop];
+        auto& downloads = app_->downloads;
+        const auto undo = [&] { onThePage ? page.undo() : downloads.undo(); };
+        quiet();
+        onThePage ? page.trashFile(1) : downloads.trashSeries(kBebop);
+        quiet();
+        QVERIFY(!QFile::exists(path));
+        const auto listed = [&downloads] { return App::row(downloads.completed(), kDandadan); };
+        QTRY_VERIFY(listed());
+        disk_->unplug(u"an empty mount point"_s);
+        disk_->hang();
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        undo();
+        onThePage ? page.setFavorite(true) : downloads.forgetSeries(kDandadan);
+        QTRY_VERIFY(disk_->waiting() > 0);
+        QCOMPARE(disk_->answer(), 0);
+        idle();
+        QVERIFY(app_->library.undos().last());
+        undo();
+        idle();
+        if (onThePage) {
+            QVERIFY(!page.favorite());
+        } else {
+            QTRY_VERIFY(listed());
+        }
+        QVERIFY(!QFile::exists(path));
+        disk_->plug();
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kBebop, 1), kDownloadTestTimeout);
+        QVERIFY(!app_->library.undos().last());
+    }
+
+    // Red zone: what was asked on the page of one anime acts on that anime and never on the next
+    // one, and nobody who left is answered.
+    void whatIsAskedOnAPageIsForItsAnime() {
+        quiet();
+        disk_->hang();
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        auto& page = *app_->pages[kBebop];
+        page.trashFile(1);
+        page.play(2);
+        page.open(kDandadan);
+        QVERIFY(!page.hasFolder()); // nobody has said it of this one yet
+        bool answered = false;
+        {
+            QObject who;
+            app_->library.ask({.who = &who,
+                               .what = u"left"_s,
+                               .paths = {.files = {pathOf(kBebop, 2)}},
+                               .act = [&answered] { answered = true; }});
+        }
+        QTRY_VERIFY(disk_->waiting() > 0);
+        QCOMPARE(disk_->answer(), 0);
+        idle();
+        QVERIFY(!answered);
+        QCOMPARE(app_->played, QStringList{pathOf(kBebop, 2)});
+        QVERIFY(!isThere(kBebop, 1) && isThere(kBebop, 2) && isThere(kDandadan, 1));
+        QVERIFY(!app_->said.contains(u"Añadido a la biblioteca"_s)); // it was there
+        QTRY_VERIFY(page.hasFolder());
+    }
+
+    // A disk that is awake — even a spinning one taking 15 ms per seek — never shows
+    // "Esperando al disco...".
+    void aDiskThatIsAwakeIsNotWaitedFor_data() {
+        QTest::addColumn<int>("seekMs");
+        QTest::newRow("instant") << 0;
+        QTest::newRow("spinning 15 ms") << 15;
+    }
+    void aDiskThatIsAwakeIsNotWaitedFor() {
+        QFETCH(const int, seekMs);
+        if (seekMs > 0) {
+            stop();
+            f_.diskPatience = {}; // real 8 ms window patience
+            const auto real = disk_->volumeOf();
+            f_.volumeOf = [real, seekMs](const QString& path) {
+                if (QThread::currentThread() != qApp->thread()) {
+                    QThread::msleep(seekMs);
+                }
+                return real(path);
+            };
+            start();
+            quiet();
+        }
+        QSignalSpy awaited(&f_.manager->disks().requests(), &library::DiskRequests::awaited);
+        QElapsedTimer turn;
+        turn.start();
+        app_->pages[kBebop]->play(1);
+        const auto waited_ms = turn.elapsed();
+        QTRY_COMPARE(app_->played.size(), 1);
+        QTest::qWait(library::DiskRequests::kSaid.count() + 150);
+        for (const auto& told : awaited) {
+            QVERIFY(!told.first().toBool());
+        }
+        if (seekMs > 0) {
+            QCOMPARE_LE(waited_ms, 50); // window yielded after ~8 ms instead of waiting for seek
+        }
+    }
+
+    // However many wait for a disk that does not answer, the others are asked.
+    void aDiskThatHangsLeavesRoomForTheOthers() {
+        quiet();
+        const auto hung = disk_->place() + u"/Hung"_s;
+        QVERIFY(QDir().mkpath(hung));
+        disk_->hang(hung);
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        QObject who;
+        auto& requests = f_.manager->disks().requests();
+        for (int each = 0; each < 63; ++each) {
+            requests.ask(
+                {.who = &who, .paths = {.files = {hung + u"/%1.mkv"_s.arg(each)}}, .act = [] {}});
+        }
+        bool awake = false;
+        requests.ask({.who = &who, .paths = {.files = {pathOf(kBebop, 1)}}, .act = [&awake] {
+                          awake = true;
+                      }});
+        QTRY_VERIFY(awake);
+        QCOMPARE(disk_->waiting(), 63);
+    }
+
+    // Finished right before AnimeHub closed: nobody is asked for it again while its disk wakes up,
+    // and another disk sleeping does not hold it back.
+    void whatHadFinishedWaitsForItsDiskToSaySo_data() {
+        QTest::addColumn<QString>("meanwhile");
+        QTest::newRow("nothing else") << QString();
+        QTest::newRow("only the disk of another download sleeps") << u"another"_s;
+        QTest::newRow("AnimeHub closes") << u"closes"_s;
+    }
+    void whatHadFinishedWaitsForItsDiskToSaySo() {
+        QFETCH(const QString, meanwhile);
+        const auto id = f_.taskFor(kBebop, 1)->id;
+        const auto asked = f_.askedFor(kBebop);
+        const auto downloads = f_.downloadsDir;
+        const auto other = f_.root->filePath(u"Other"_s);
+        const bool another = meanwhile == u"another";
+        if (another) {
+            quiet();
+            f_.manager->setQueueRunning(false);
+            QVERIFY(QDir().mkpath(other));
+            f_.downloadsDir = other;
+            QVERIFY(f_.enqueueMany(kDandadan, {2}));
+            f_.downloadsDir = downloads;
+        }
+        stop();
+        QVERIFY(f_.database->run(u"UPDATE download SET state = 'queued' WHERE id = ?"_s, {id}));
+        disk_->hang(another ? other : QString());
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        start();
+        f_.manager->setQueueRunning(true);
+        if (another) {
+            QTRY_COMPARE_WITH_TIMEOUT(f_.manager->task(id)->state, TaskState::Completed,
+                                      kDownloadTestTimeout);
+            QCOMPARE(f_.askedFor(kBebop), asked);
+            QCOMPARE(f_.taskFor(kDandadan, 2)->state, TaskState::Queued);
+            QCOMPARE(disk_->answer(), 0);
+            QTRY_VERIFY_WITH_TIMEOUT(isThere(kDandadan, 2), kDownloadTestTimeout);
+            return;
+        }
+        QTRY_VERIFY(disk_->waiting() > 0);
+        QCOMPARE(f_.manager->task(id)->state, TaskState::Queued);
+        if (meanwhile == u"closes") {
+            f_.manager->shutdown([] {}, false);
+            QCOMPARE(disk_->answer(), 0);
+            idle();
+            QCOMPARE(f_.manager->task(id)->state, TaskState::Queued);
+            restartApp();
+        }
+        QCOMPARE(disk_->answer(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.manager->task(id)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.askedFor(kBebop), asked);
+        QVERIFY(isThere(kBebop, 1));
+    }
+
+    // The disk goes to sleep between the turn of a download and its first byte.
+    void aDiskThatSleepsWhileTheLinksAreAskedFor_data() {
+        QTest::addColumn<QString>("meanwhile");
+        QTest::newRow("it goes on") << QString();
+        QTest::newRow("paused") << u"paused"_s;
+        QTest::newRow("removed") << u"removed"_s;
+    }
+    void aDiskThatSleepsWhileTheLinksAreAskedFor() {
+        QFETCH(const QString, meanwhile);
+        const bool pauses = meanwhile == u"paused";
+        quiet();
+        const auto tasks = f_.manager->tasks().size();
+        bool answered = false; // the server of the file, the last one that is asked
+        QObject guard;
+        connect(f_.network.get(), &QNetworkAccessManager::finished, &guard,
+                [this, &answered](const QNetworkReply* reply) {
+                    if (reply->url().path() == u"/cs" && !std::exchange(answered, true)) {
+                        disk_->hang();
+                    }
+                });
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        QVERIFY(f_.enqueueMany(kBebop, {3}));
+        const auto id = f_.taskFor(kBebop, 3)->id;
+        QTRY_VERIFY_WITH_TIMEOUT(answered && disk_->waiting() > 0, kDownloadTestTimeout);
+        QCOMPARE(f_.manager->task(id)->state, TaskState::Resolving);
+        if (pauses) {
+            f_.manager->pause(id);
+        } else if (meanwhile == u"removed") {
+            QCOMPARE(f_.manager->removeAll({id}).size(), 1);
+        }
+        const auto window = disk_->answer();
+        idle();
+        if (meanwhile == u"removed") { // nothing of it comes back
+            QCOMPARE(f_.manager->tasks().size(), tasks);
+            QVERIFY(!f_.manager->task(id) && !isThere(kBebop, 3));
+            return;
+        }
+        if (pauses) {
+            QCOMPARE(f_.manager->task(id)->state, TaskState::Paused);
+            QVERIFY(!isThere(kBebop, 3));
+            f_.manager->resume(id);
+        } else {
+            QCOMPARE(window, 0);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kBebop, 3), kDownloadTestTimeout);
+    }
+
+    // The queue of a disk that sleeps waits for it, with AnimeHub just started or not.
+    void theQueueWaitsForItsDiskOffTheWindow_data() {
+        QTest::addColumn<bool>("starts");
+        QTest::newRow("as AnimeHub starts") << true;
+        QTest::newRow("resumed") << false;
+    }
+    void theQueueWaitsForItsDiskOffTheWindow() {
+        QFETCH(const bool, starts);
+        f_.manager->setQueueRunning(false);
+        QVERIFY(f_.enqueueMany(kBebop, {3, 4}));
+        idle();
+        if (starts) {
+            stop();
+        }
+        disk_->hang();
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        if (starts) {
+            start();
+        }
+        f_.manager->setQueueRunning(true);
+        QTRY_VERIFY(disk_->waiting() > 0);
+        for (int again = 0; !starts && again < 3; ++again) { // it is asked once
+            f_.manager->setQueueRunning(false);
+            f_.manager->setQueueRunning(true);
+            QCOMPARE_LE(util::pool().activeThreadCount(), 1);
+        }
+        for (const double number : {3, 4}) {
+            QCOMPARE(f_.taskFor(kBebop, number)->state, TaskState::Queued);
+        }
+        QCOMPARE(disk_->answer(), 0);
+        for (const double number : {3, 4}) {
+            QTRY_VERIFY_WITH_TIMEOUT(isThere(kBebop, number), kDownloadTestTimeout);
         }
     }
 
@@ -2326,6 +2683,12 @@ private slots:
         const auto staging = handed()->engineDestination;
         QSet<Episode> asked{{kFrieren, 1}, {kFrieren, 2}, {kBebop, 1}, {kBebop, 2}, {kDandadan, 1}};
         bool runs = f_.manager->queueRunning();
+        bool asleep = false;
+        const auto wake = qScopeGuard([&] {
+            if (asleep) {
+                disk_->answer();
+            }
+        });
         std::optional<QStringList> decoys; // what is on another disk, or in the empty mount point
         QStringList kept = filesNow();
         QStringList done;
@@ -2339,9 +2702,14 @@ private slots:
             const auto slug = QStringList{kBebop, kDandadan}.at(any(2));
             const double number = 1 + any(4);
             const auto task = f_.taskFor(slug, number);
-            switch (any(10)) {
+            switch (any(12)) {
             case 0:
             case 1:
+                if (asleep) {
+                    QCOMPARE(disk_->answer(), 0);
+                    asleep = false;
+                    done.append(u"wake"_s);
+                }
                 if (!decoys) {
                     // Both are folders of one disk here: what is being written would follow.
                     util::pool().waitForDone();
@@ -2411,6 +2779,19 @@ private slots:
                     jd.finished = true;
                 }
                 break;
+            case 10:
+            case 11:
+                if (!asleep) {
+                    idle();
+                    disk_->hang();
+                    asleep = true;
+                    done.append(u"sleep"_s);
+                } else {
+                    QCOMPARE(disk_->answer(), 0);
+                    asleep = false;
+                    done.append(u"wake"_s);
+                }
+                break;
             }
             QTest::qWait(any(3) * 15);
             QCOMPARE(f_.manager->queueRunning(), runs);
@@ -2427,13 +2808,21 @@ private slots:
             }
             QVERIFY2(refused().isEmpty(), qPrintable(told()));
         }
+        if (asleep) {
+            QCOMPARE(disk_->answer(), 0);
+            asleep = false;
+        }
         if (decoys) {
             disk_->plug();
         }
         f_.manager->setQueueRunning(true);
         jd.finished = jd.moved;
+        idle();
         for (const auto& each : f_.manager->tasks()) {
             f_.manager->resume(each.id);
+            if (each.slug != kBebop || each.number != 3) {
+                asked.insert({each.slug, each.number});
+            }
         }
         const Episode by_jdownloader{kBebop, 3};
         for (const auto& [slug, number] : std::as_const(asked)) {
