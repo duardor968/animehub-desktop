@@ -409,7 +409,7 @@ private slots:
         *window = 0;
         QTRY_VERIFY(state);
         QCOMPARE(*state, FileState::Here);
-        QCOMPARE_GT(window->load(), 0);
+        QCOMPARE(window->load(), 0);
     }
 
     // A series on a disk of its own, mounted inside the rest: put in place of the one outside, it

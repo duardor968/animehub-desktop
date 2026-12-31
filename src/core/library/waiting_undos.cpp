@@ -36,6 +36,11 @@ void WaitingUndos::look(quint64 id, bool asked) {
     if (entry == entries_.end()) {
         return;
     }
+    if (!entry->undo.who) {
+        entries_.erase(entry);
+        tell();
+        return;
+    }
     library_.ask({.who = entry->undo.who,
                   .what = QStringLiteral("undo %1").arg(id),
                   .paths = {.files = entry->undo.files},

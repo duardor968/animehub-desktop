@@ -209,8 +209,9 @@ private:
     // For requests().
     [[nodiscard]] library::DiskRequests::Look lookAt(const library::DiskRequests::Paths& paths);
     [[nodiscard]] bool hasFound(const library::DiskRequests::Paths& paths) const;
-    // Runs `act` with what was found by what was `known`, if nothing else is by now.
-    void with(const Seen& seen, const Known& known, const std::function<void()>& act);
+    // Runs `act` with what was found by what was `known`; false when something else is known by
+    // now, without running `act`.
+    bool with(const Seen& seen, const Known& known, const std::function<void()>& act);
     // The library's files, those that left it when their disk did included.
     [[nodiscard]] std::optional<QStringList> files();
     void survey();

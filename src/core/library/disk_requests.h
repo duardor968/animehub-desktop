@@ -10,6 +10,7 @@
 #include <QStringList>
 #include <QTimer>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -29,8 +30,9 @@ public:
 
         bool operator==(const Paths&) const = default;
     };
-    // Runs what it is given with what a look found, for nobody to ask the disks again.
-    using Found = std::function<void(const std::function<void()>& act)>;
+    // Runs what it is given with what a look found, for nobody to ask the disks again; false when
+    // what it was looked with is outdated and the pool must look again.
+    using Found = std::function<bool(const std::function<void()>& act)>;
     // The look at some disks, on whichever thread it is run.
     using Look = std::function<Found()>;
     // Whether what runs now has found those already: they are not asked for again.
@@ -77,6 +79,7 @@ private:
     struct Round {
         Paths paths;
         QSemaphore answered;
+        std::atomic<bool> done{false};
         Found found;
     };
     struct Waiting {
@@ -97,7 +100,8 @@ private:
     std::function<Look(const Paths& paths)> look_at_;
     Known known_;
     Patience patience_;
-    QList<Waiting> waiting_; // in the order they were asked for
+    QList<Waiting> waiting_;             // in the order they were asked for
+    QList<std::weak_ptr<Round>> rounds_; // looks still on their way, also of replaced requests
     quint64 last_id_ = 0;
     std::chrono::nanoseconds spent_{0}; // in this turn
     QTimer said_timer_;

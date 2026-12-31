@@ -1,6 +1,5 @@
 #include "disk_requests.h"
 
-#include "util/file_names.h"
 #include "util/in_pool.h"
 
 #include <QFileInfo>
@@ -32,6 +31,9 @@ DiskRequests::DiskRequests(std::function<Look(const Paths& paths)> look_at, Know
 }
 
 bool DiskRequests::ask(Request request) {
+    if (!request.who) {
+        return true;
+    }
     if (!request.what.isEmpty()) {
         waiting_.removeIf([&request](const Waiting& other) {
             return other.request.who == request.who && other.request.what == request.what;
@@ -45,7 +47,12 @@ bool DiskRequests::ask(Request request) {
     waiting.since.start();
     if (!in_line && known_(waiting.request.paths)) {
         settle(); // it may have taken the place of one that waited
-        run(waiting.request, [](const auto& act) { act(); });
+        run(waiting.request, [](const auto& act) {
+            if (act) {
+                act();
+            }
+            return true;
+        });
         return true;
     }
     if (!in_line) {
@@ -86,26 +93,33 @@ void DiskRequests::drop() {
 // One that has not answered yet is not waited for twice.
 bool DiskRequests::patient(const Paths& paths) const {
     const auto folders = foldersOf(paths);
-    return std::ranges::none_of(waiting_, [&folders](const Waiting& waiting) {
-        return waiting.round && foldersOf(waiting.round->paths).intersects(folders);
+    return std::ranges::none_of(rounds_, [&folders](const std::weak_ptr<Round>& weak) {
+        const auto round = weak.lock();
+        return round && !round->done.load(std::memory_order_acquire) &&
+               foldersOf(round->paths).intersects(folders);
     });
 }
 
 void DiskRequests::look(Waiting& waiting) {
-    const auto same = std::ranges::find_if(waiting_, [&waiting](const Waiting& other) {
-        return other.round && other.round->paths == waiting.request.paths &&
-               other.round->answered.available() == 0; // else it is given already, or of before
+    rounds_.removeIf([](const std::weak_ptr<Round>& weak) {
+        const auto round = weak.lock();
+        return !round || round->done.load(std::memory_order_acquire);
     });
-    if (same != waiting_.end()) {
-        waiting.round = same->round;
-        return;
+    for (const auto& weak : std::as_const(rounds_)) {
+        if (const auto round = weak.lock(); round && round->paths == waiting.request.paths &&
+                                            !round->done.load(std::memory_order_acquire)) {
+            waiting.round = round;
+            return;
+        }
     }
     waiting.round = std::make_shared<Round>();
     waiting.round->paths = waiting.request.paths;
+    rounds_.append(waiting.round);
     util::inPool(
         this,
         [round = waiting.round, look = look_at_(waiting.request.paths)] {
             round->found = look();
+            round->done.store(true, std::memory_order_release);
             round->answered.release();
             return round;
         },
@@ -113,6 +127,10 @@ void DiskRequests::look(Waiting& waiting) {
 }
 
 void DiskRequests::answer(const std::shared_ptr<Round>& round) {
+    rounds_.removeIf([&round](const std::weak_ptr<Round>& weak) {
+        const auto live = weak.lock();
+        return !live || live == round || live->done.load(std::memory_order_acquire);
+    });
     QList<quint64> ready;
     for (const auto& waiting : std::as_const(waiting_)) {
         if (waiting.round == round) {
@@ -123,6 +141,16 @@ void DiskRequests::answer(const std::shared_ptr<Round>& round) {
         const auto waiting = std::ranges::find(waiting_, id, &Waiting::id);
         if (waiting == waiting_.end()) {
             continue; // the one before asked for something in its place
+        }
+        if (!waiting->request.who) {
+            waiting_.erase(waiting);
+            settle();
+            continue;
+        }
+        if (!round->found({})) {
+            waiting->round.reset();
+            look(*waiting); // looked with outdated disk knowledge: ask again off-thread
+            continue;
         }
         const auto request = std::move(waiting->request);
         waiting_.erase(waiting);

@@ -401,7 +401,7 @@ library::DiskRequests::Look KnownDisks::lookAt(const library::DiskRequests::Path
         seen.files = std::move(files);
         // Run by requests(), and so on this thread and while this is there.
         return [this, known, seen = std::move(seen)](const std::function<void()>& act) {
-            with(seen, known, act);
+            return with(seen, known, act);
         };
     };
 }
@@ -416,17 +416,20 @@ bool KnownDisks::hasFound(const library::DiskRequests::Paths& paths) const {
            });
 }
 
-void KnownDisks::with(const Seen& seen, const Known& known, const std::function<void()>& act) {
+bool KnownDisks::with(const Seen& seen, const Known& known, const std::function<void()>& act) {
     if (known.memory != known_.memory || known.ready != known_.ready ||
         known.directory != known_.directory) {
-        act();
-        return;
+        return false;
+    }
+    if (!act) {
+        return true;
     }
     const auto before = std::exchange(seen_, seen);
     const bool found = std::exchange(found_, true);
     act();
     found_ = found && found_; // or `act` changed something
     seen_ = found_ ? before : Seen{};
+    return true;
 }
 
 library::Whereabouts::Ask KnownDisks::asker() {

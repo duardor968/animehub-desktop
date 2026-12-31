@@ -51,7 +51,12 @@ private:
             return [this] {
                 gate_.acquire();
                 gate_.release();
-                return [](const std::function<void()>& act) { act(); };
+                return [](const std::function<void()>& act) {
+                    if (act) {
+                        act();
+                    }
+                    return true;
+                };
             };
         },
         [](const auto&) { return false; },

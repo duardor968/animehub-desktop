@@ -48,9 +48,12 @@ public:
                 --waiting_;
             }
             return [this](const std::function<void()>& act) {
-                ++depth;
-                act();
-                --depth;
+                if (act) {
+                    ++depth;
+                    act();
+                    --depth;
+                }
+                return true;
             };
         };
     }
@@ -214,7 +217,7 @@ private slots:
         requests_->ask(first);
         requests_->ask(request(u"second"_s));
         disks_->wake(u"a"_s);
-        QTRY_COMPARE(done_, (QStringList{u"first"_s, u"second"_s, u"asked by it"_s}));
+        QTRY_COMPARE(done_, (QStringList{u"first"_s, u"asked by it"_s, u"second"_s}));
     }
 
     // In a line, each one waits for the one before, and its disk is asked when its turn comes.
@@ -308,6 +311,27 @@ private slots:
         QTRY_COMPARE(done_, (QStringList{u"0"_s, u"1"_s, u"2"_s, u"3"_s, u"4"_s}));
     }
 
+    // A repeated named request reuses the in-flight look and does not make the window wait twice.
+    void aReplacedRequestSharesItsLook() {
+        disks_->sleep(u"a"_s);
+        for (int count = 0; count < 5; ++count) {
+            auto one = request(QString::number(count));
+            one.what = u"play"_s;
+            QVERIFY(!requests_->ask(std::move(one)));
+        }
+        turns();
+        QCOMPARE(disks_->looks(), QStringList{u"a"_s});
+        QCOMPARE(waited_.size(), 1);
+        disks_->wake(u"a"_s);
+        QTRY_COMPARE(done_, QStringList{u"4"_s});
+
+        // One whose requester is already gone is ignored.
+        auto gone = request(u"gone"_s);
+        gone.who = nullptr;
+        QVERIFY(requests_->ask(std::move(gone)));
+        QCOMPARE(done_, QStringList{u"4"_s});
+    }
+
     // What is done asks for something else, in the place of one that waits too.
     void whatIsDoneAsksForMore() {
         disks_->sleep(u"a"_s);
@@ -349,7 +373,7 @@ private slots:
         auto next = request(u"next"_s);
         next.line = first.line;
         QVERIFY(!requests_->ask(next));
-        QTRY_COMPARE(disks_->looks(), (QStringList{u"b"_s, u"b"_s}));
+        QTRY_COMPARE(disks_->looks(), QStringList{u"b"_s});
         disks_->wake(u"b"_s);
         QTRY_COMPARE(done_, (QStringList{u"one"_s, u"first"_s, u"next"_s}));
     }
