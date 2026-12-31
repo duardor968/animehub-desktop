@@ -28,6 +28,7 @@
 #include <QThread>
 #include <QUuid>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdio>
@@ -150,12 +151,43 @@ int maybeRunStubVerifyMode(int argc, char** argv) {
         (argc < 2 || QByteArrayView(argv[1]) != "--post-update-verify")) {
         const QCoreApplication app(argc, argv);
         const QDir folder(QCoreApplication::applicationDirPath());
+        const auto line = QCoreApplication::arguments().sliced(1).join(u'|').toUtf8() + '\n';
+#ifdef Q_OS_WIN
+        // Multiple late presses and the opener can land at once: FILE_APPEND_DATA appends
+        // atomically without clobbering another process's line.
+        const auto path =
+            QDir::toNativeSeparators(folder.filePath(QStringLiteral("opened.txt"))).toStdWString();
+        HANDLE opened = INVALID_HANDLE_VALUE;
+        for (int attempt = 0; attempt < 30 && opened == INVALID_HANDLE_VALUE; ++attempt) {
+            opened = CreateFileW(path.c_str(), FILE_APPEND_DATA,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (opened == INVALID_HANDLE_VALUE) {
+                Sleep(20);
+            }
+        }
+        if (opened == INVALID_HANDLE_VALUE) {
+            return 1;
+        }
+        DWORD written = 0;
+        const bool ok = WriteFile(opened, line.constData(), static_cast<DWORD>(line.size()),
+                                  &written, nullptr) != FALSE &&
+                        written == static_cast<DWORD>(line.size());
+        CloseHandle(opened);
+        if (!ok) {
+            return 1;
+        }
+#endif
+#ifndef Q_OS_WIN
         QFile opened(folder.filePath(QStringLiteral("opened.txt")));
         if (!opened.open(QIODevice::Append)) {
             return 1;
         }
-        opened.write(QCoreApplication::arguments().sliced(1).join(u'|').toUtf8() + '\n');
+        opened.write(line);
         opened.close();
+#endif
+        std::fputs("opened\n", stdout);
+        std::fflush(stdout);
         while (QFileInfo::exists(folder.filePath(QStringLiteral("stay-open")))) {
             QThread::sleep(std::chrono::milliseconds(20));
         }
@@ -1969,19 +2001,43 @@ private slots:
             program.start(update.path(QStringLiteral("AnimeHub.exe")), arguments);
             QVERIFY(program.waitForStarted());
         }
+        int direct = 0;
         for (const auto& program : pressed) {
             QVERIFY(program->waitForFinished(20'000)); // the updater needs its place
             QCOMPARE(program->exitCode(), 0);
+            // Only a press that started after AnimeHub was back in place runs this stub directly;
+            // the stand-in spawns updater/opener without inheriting stdout.
+            const auto out = program->readAllStandardOutput().trimmed();
+            QVERIFY2(out.isEmpty() || out == "opened", out.constData());
+            if (out == "opened") {
+                ++direct;
+            }
         }
-        QTRY_COMPARE_WITH_TIMEOUT(update.opened(), opened, 20'000);
+        QVERIFY(direct < times);
+        QVERIFY(opened.endsWith('\n'));
+        auto expected = QByteArrayList(direct, arguments.join(u'|').toUtf8()) << opened.chopped(1);
+        std::ranges::sort(expected);
+        const auto lines = [&update] {
+            const auto raw = update.opened();
+            if (raw.isEmpty() || !raw.endsWith('\n')) {
+                return QByteArrayList{};
+            }
+            auto all = raw.chopped(1).split('\n');
+            std::ranges::sort(all);
+            return all;
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(lines(), expected, 20'000);
         // Nobody else is on the way to open it.
-        QTRY_VERIFY(!UpdateService::isExecutableRunningAtPath(
-            update.path(QStringLiteral(".update/AnimeHubOpener.exe"))));
-        QTRY_VERIFY(!animehub::platform::isFileInUse(update.path(CutUpdate::kLock)));
+        QTRY_VERIFY_WITH_TIMEOUT(!UpdateService::isExecutableRunningAtPath(
+                                     update.path(QStringLiteral(".update/AnimeHubOpener.exe"))),
+                                 20'000);
+        QTRY_VERIFY_WITH_TIMEOUT(!animehub::platform::isFileInUse(update.path(CutUpdate::kLock)),
+                                 20'000);
         // And who has just been opened has said so.
-        QTRY_VERIFY(
-            !UpdateService::isExecutableRunningAtPath(update.path(QStringLiteral("AnimeHub.exe"))));
-        QCOMPARE(update.opened(), opened);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !UpdateService::isExecutableRunningAtPath(update.path(QStringLiteral("AnimeHub.exe"))),
+            20'000);
+        QCOMPARE(lines(), expected);
         UpdateService::removeEarlierCopy(update.path()); // what one that was ending had in use
         QVERIFY(update.isClosed());
         QVERIFY(update.isWhole(behavior == "healthy" ? "new" : "old"));
