@@ -13,11 +13,16 @@ Item {
     required property AnimeView view
     // {text, go}: the place this page was opened from.
     property var origin: null
+    // {text, go}: direct return to the catalog grid when opened in Catálogo from elsewhere.
+    property var catalogHome: null
     // The room the window's tabs take above.
     property real clear: 0
     property bool overArt: false
     // What to do with it, kept here only while `roomy`.
     property Component toolbar: null
+
+    readonly property bool dualBack: root.origin !== null && (root.origin.text ?? "") !== ""
+                                     && root.catalogHome !== null
 
     readonly property bool roomy: width >= 700
     readonly property real posterWidth: roomy ? 158 : 108
@@ -36,12 +41,44 @@ Item {
 
     BackLink {
         flat: !root.overArt
-        visible: root.origin !== null
+        visible: root.origin !== null && !root.dualBack
         x: flat ? -leftPadding : 0
         y: root.clear + 8
         width: Math.min(implicitWidth, root.width, 340)
-        text: root.origin?.text ?? ""
-        onClicked: root.origin.go()
+        text: !root.dualBack ? (root.origin?.text ?? "") : ""
+        onClicked: root.origin?.go()
+    }
+    Bar {
+        id: backBar
+        objectName: "catalogBackBar"
+        wanted: root.dualBack
+        x: 0
+        y: root.clear + 8
+        available: root.width
+
+        Button {
+            id: backOrigin
+            flat: !root.overArt
+            width: Math.max(Tokens.controlHeight,
+                            Math.min(implicitWidth, 340, implicitWidth - backBar.lacking))
+            icon.source: Theme.source(Theme.icon.chevronLeft)
+            icon.width: 12
+            icon.height: 12
+            text: root.dualBack ? (root.origin?.text ?? "") : ""
+            hint: text !== "" ? "Volver a " + text + " (Alt+←)" : ""
+            Accessible.name: text !== "" ? "Volver a " + text : ""
+            onClicked: root.origin?.go()
+        }
+        Button {
+            id: catalogReturn
+            flat: !root.overArt
+            icon.source: Theme.source(Theme.icon.grid)
+            icon.width: 14
+            icon.height: 14
+            text: "Ir al catálogo"
+            hint: "Ver todo el catálogo"
+            onClicked: root.catalogHome?.go()
+        }
     }
 
     RectangularShadow {

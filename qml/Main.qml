@@ -26,16 +26,21 @@ ApplicationWindow {
     property var history: []
     property int historyIndex: -1
     property bool travelling: false
+    // True while openAnime() is switching to Catálogo for a specific anime, so tab-switch smart
+    // re-entry does not pop CatalogPage beforehand.
+    property bool openingCatalogAnime: false
     // What had the keyboard in each place when it was left, to give it back on returning:
     // {item, reason} by history index.
     property var focusAt: ({})
     // What had it when something opened a new place, until that place is recorded.
     property var leaving: null
     function here() {
+        const inCatalogAnime = catalogPage !== null && catalogPage.depth > 1
         return { page: tabs.currentIndex,
                  library: libraryPage?.location() ?? { slug: "", group: 0, grid: false, history: "", playlist: false,
                                                        archive: false },
-                 catalog: catalogPage && catalogPage.depth > 1 ? app.catalogAnime.slug : "" }
+                 catalog: inCatalogAnime ? app.catalogAnime.slug : "",
+                 catalogExternal: inCatalogAnime && catalogPage.externalEntry }
     }
     function remember() {
         if (travelling)
@@ -70,11 +75,13 @@ ApplicationWindow {
         return library.group ? app.library.franchiseTitle(library.group, library.archive) !== ""
                              : !library.archive || app.library.archivedCount > 0
     }
-    // Where ← goes, by its name, for a page to say it: {text, go}. Null with nowhere to go back to.
+    // Where ← goes, by its name, for a page to say it: {text, catalogHome, go}. Null with nowhere to go back to.
     readonly property var origin: {
         const index = app.library.total >= 0 ? placeAt(-1) : -1 // again as the library changes
-        const name = index >= 0 ? nameOf(history[index]) : ""
-        return name !== "" ? { text: name, go: () => window.travel(-1) } : null
+        const place = index >= 0 ? history[index] : null
+        const name = place ? nameOf(place) : ""
+        return name !== "" ? { text: name, catalogHome: place.page === 1 && !place.catalog,
+                               go: () => window.travel(-1) } : null
     }
     function nameOf(place) {
         const library = place.library
@@ -105,7 +112,7 @@ ApplicationWindow {
         tabs.currentIndex = place.page
         libraryPage?.restore(place.library)
         if (place.catalog)
-            catalogPage?.openAnime(place.catalog, true)
+            catalogPage?.openWork(place.catalog, true, Boolean(place.catalogExternal))
         else
             catalogPage?.home()
         historyIndex = index
@@ -183,8 +190,12 @@ ApplicationWindow {
             showPage(0)
             libraryPage.select(slug)
         } else {
+            const fromOutside = tabs.currentIndex !== 1
+                                || (catalogPage !== null && catalogPage.depth > 1 && catalogPage.externalEntry)
+            openingCatalogAnime = true
             showPage(1)
-            catalogPage.openAnime(slug)
+            openingCatalogAnime = false
+            catalogPage.openWork(slug, false, fromOutside)
         }
     }
 
@@ -330,7 +341,12 @@ ApplicationWindow {
         property bool wasChecked: false
         signal reselected()
         onPressed: wasChecked = checked
-        onClicked: if (wasChecked) reselected()
+        onCheckedChanged: if (!checked) wasChecked = false
+        onClicked: {
+            if (wasChecked)
+                reselected()
+            wasChecked = false
+        }
     }
 
     // The tabs lie over the page, which begins under them, or at the window's top when it says so
@@ -342,6 +358,11 @@ ApplicationWindow {
         y: 2
         width: Math.min(implicitWidth, parent.width - corner.width - x - 16)
         onCurrentIndexChanged: {
+            // Re-entering Catálogo from another tab returns straight to the catalog grid when it
+            // was left holding an anime opened from outside Catálogo.
+            if (currentIndex === 1 && !window.travelling && !window.openingCatalogAnime
+                && window.catalogPage?.externalEntry)
+                window.catalogPage.home()
             window.app.settings.setValue("window/page", currentIndex)
             rememberLater.restart()
         }
@@ -450,6 +471,7 @@ ApplicationWindow {
             app: window.app
             active: catalogPlace.shown
             onDepthChanged: rememberLater.restart()
+            onExternalEntryChanged: rememberLater.restart()
             onBack: window.goBack()
         }
     }

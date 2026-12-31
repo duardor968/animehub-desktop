@@ -12,6 +12,9 @@ StackView {
 
     required property AppController app
     property bool active: false
+    // True while the open anime (depth > 1) came from outside Catálogo (another tab, a
+    // notification, or Ctrl+K from another tab) rather than from browsing the catalog itself.
+    property bool externalEntry: false
 
     readonly property CatalogView catalog: app.catalog
     readonly property bool selectionBarVisible: depth > 1 && currentItem !== null
@@ -38,16 +41,27 @@ StackView {
     }
 
     onActiveChanged: if (active) catalog.start()
+    onDepthChanged: if (depth <= 1) externalEntry = false
 
     // Back to the catalog itself, from any anime opened in it.
     function home() {
-        if (depth > 1)
+        externalEntry = false
+        if (depth > 1) {
+            const hadFocus = currentItem !== null && currentItem.activeFocus
             pop(null)
+            if (hadFocus && ApplicationWindow.window && !ApplicationWindow.window.travelling)
+                ApplicationWindow.window.takeKeyboard()
+        }
     }
 
     // Unless `quiet` (← and →), the keyboard goes to the anime's title, framed when the keyboard
-    // opened it.
+    // opened it. `openAnime` keeps its 2-arg signature for in-catalog callers and C++ smoke tests.
     function openAnime(slug, quiet) {
+        openWork(slug, Boolean(quiet), false)
+    }
+
+    function openWork(slug, quiet, external) {
+        externalEntry = Boolean(external)
         const reason = ApplicationWindow.window ? ApplicationWindow.window.openingReason()
                                                 : Qt.OtherFocusReason
         app.openCatalogAnime(slug)
@@ -87,7 +101,7 @@ StackView {
 
         AnimePage {
             view: stack.app.catalogAnime
-            home: ({ text: "Catálogo", go: () => stack.home() })
+            home: ({ text: "Catálogo", catalogHome: true, go: () => stack.home() })
             onBack: stack.back()
             onGenreSelected: slug => stack.filterByGenre(slug)
         }

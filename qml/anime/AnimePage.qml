@@ -55,6 +55,9 @@ Item {
 
     // Where the window was before, by its name; without that, the place above.
     readonly property var origin: ApplicationWindow.window?.origin ?? franchise ?? home
+    // Inside Catálogo when ← leads elsewhere, offer a direct return to the catalog grid.
+    readonly property var catalogHome: home?.catalogHome === true && origin !== null
+                                       && origin.catalogHome !== true ? home : null
 
     // How each anime was left, for coming back to it, by slug: {row, by, span, watched}. The row under
     // the tabs and how far past its start the view was, as where a row is in the list changes with
@@ -391,6 +394,7 @@ Item {
             height: page.heroHeight(needed) + extra
             view: page.view
             origin: page.origin
+            catalogHome: page.catalogHome
             clear: page.clear
             overArt: page.hasBanner && !Tokens.contrast
             toolbar: actions
