@@ -370,40 +370,36 @@ def select_corner(app, shot):
     app.click("Lista")
     app.hover("Seleccionar Garasu no Mori", in_=GRID)
     shot(app, "list", hover=True)
-    # A franchise whole, by its corner alone, and with one of its works let go of.
+    # A franchise whole, by its corner alone, and partially chosen from Lista.
     app.key("Esc")
     app.click("Portadas")
     app.press("Seleccionar Hoshikuzu Ferry", in_=GRID)
     whole = app.js("app.library.allWorks().filter(slug => slug.startsWith('hoshikuzu-ferry'))")
-    for way in ("side", "books"):
-        app.js(f"app.settings.franchisePosters = '{way}'")
-        app.send("away")
-        app.wait("!fan.open", like="Hoshikuzu Ferry,", type="PosterCard")
-        shot(app, f"franchise-whole-{way}")
-        app.js(f"pick({whole[:-1]})", type="LibraryGrid")
-        shot(app, f"franchise-less-{way}")
-        app.js(f"pick({whole})", type="LibraryGrid")
+    app.send("away")
+    app.wait("!fan.open", like="Hoshikuzu Ferry,", type="PosterCard")
+    shot(app, "franchise-whole")
+    app.js(f"pick({whole[:-1]})", type="LibraryGrid")
+    shot(app, "franchise-less")
+    app.js(f"pick({whole})", type="LibraryGrid")
 
 
 @group("franchise-posters")
 def franchise_posters(app, shot):
-    """The works behind the poster of a franchise, open and with one pointed at, in both ways."""
+    """The works behind the poster of a franchise, open and with one pointed at."""
     app.long_franchise("A media tarde")
     app.click("Animes", role="ListItem")
-    for way in ("side", "books"):
-        app.js(f"app.settings.franchisePosters = '{way}'")
-        app.hover("A media tarde", in_=GRID)
-        app.wait("open", type="FranchiseStack", nth=0)
-        shot(app, way, hover=True)
-        x, y, width, _ = app.find(like="A media tarde", type="PosterCard", in_=GRID)[0]["box"]
-        edge, strip = app.js("[fan.edge, fan.strip]", like="A media tarde", type="PosterCard")
-        app.step(at=[x + edge + strip * 1.5, y + width])
-        shot(app, f"{way}-pointed", hover=True)
-        app.send("away")
-        app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **GRID)
-        app.key("Right", "Left", "Ctrl+Right")
-        shot(app, f"{way}-keyboard")
-        app.key("Esc")
+    app.hover("A media tarde", in_=GRID)
+    app.wait("open", type="FranchiseStack", nth=0)
+    shot(app, "open", hover=True)
+    x, y, width, _ = app.find(like="A media tarde", type="PosterCard", in_=GRID)[0]["box"]
+    edge, strip = app.js("[fan.edge, fan.strip]", like="A media tarde", type="PosterCard")
+    app.step(at=[x + edge + strip * 1.5, y + width])
+    shot(app, "pointed", hover=True)
+    app.send("away")
+    app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **GRID)
+    app.key("Right", "Left", "Ctrl+Right")
+    shot(app, "keyboard")
+    app.key("Esc")
 
 
 @group("franchise")

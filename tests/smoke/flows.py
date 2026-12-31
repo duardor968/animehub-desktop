@@ -4275,137 +4275,144 @@ def corner(app):
         app.key("Space")
         expect(not app.sees(in_=CHOSEN), f"the space bar to let go of the same one in {view}")
 
-    # A franchise chosen whole says it with its corner alone; its works, once it opens or when one is not.
+    # In Portadas a franchise is always chosen as one atomic unit, with its corner alone and zero
+    # spine badges; volumes stay closed while selecting, and partial selection from Lista promotes cleanly.
     app.click("Portadas")
     title = "Hoshikuzu Ferry"
     card = {"like": f"{title},", "type": "PosterCard"}
 
-    def marks():
+    def badges():
         return app.js("Array.from(fan.above.children)"
                       ".filter(mark => mark.visible && mark.begins !== undefined && mark.seen !== undefined).length",
                       **card)  # fmt: skip
 
-    for way in ("side", "books"):
-        app.js(f"app.settings.franchisePosters = '{way}'")
-        app.hover(title, in_=WORKS)  # into view, in a low window
-        app.send("away")
-        app.settle()
-        app.press(f"Seleccionar {title}", in_=WORKS)
-        app.send("away")
-        app.wait("!fan.open", **card)
-        app.settle()
-        expect(app.js("selected", **card) and marks() == 0, f"only its corner, {way}, not {marks()} marks")
-        rest_on(app, title)
-        app.settle()
-        expect(marks() == 3, f"open, each of its works with its own, {way}, not {marks()}")
-        app.step(at=work_place(app, title, 2), ms=300)
-        app.step(button="down")
-        app.step(button="up")
-        app.send("away")
-        app.wait("!fan.open", **card)
-        app.settle()
-        expect(app.sees("3 animes", in_=CHOSEN) and marks() > 0, f"one less and the marks are back, {way}, not {marks()}")
-        app.key("Esc")
+    app.hover(title, in_=WORKS)  # into view, in a low window
+    app.send("away")
+    app.settle()
+    app.press(f"Seleccionar {title}", in_=WORKS)
+    app.send("away")
+    app.settle()
+    expect(app.sees("1 franquicia · 4 animes", in_=CHOSEN), "whole franchise chosen by its corner")
+    expect(app.js("selected && !partly && !fan.open", **card) and badges() == 0,
+           f"only its folded corner, not {badges()} badges")  # fmt: skip
+    # Hovering and clicking on the spines side while selecting keeps spines closed and toggles the whole franchise.
+    x, y, width, _ = app.find(**card, in_=WORKS)[0]["box"]
+    app.step(at=[x + width * 0.92, y + width * 0.8], ms=300)
+    app.settle()
+    expect(app.js("!fan.open && fan.unfold === 0", **card) and badges() == 0,
+           "volumes stay closed with zero badges while selecting")  # fmt: skip
+    app.step(button="down")
+    app.step(button="up")
+    app.settle()
+    expect(not app.sees(in_=CHOSEN), "clicking anywhere on the franchise while selecting toggles it off whole")
+    # Partial selection created in Lista shows partly on the corner in Portadas and clicking promotes to whole.
+    app.click("Lista")
+    place = app.js("Array.from({ length: count }, (_, row) => itemAtIndex(row)?.text ?? '')"
+                   f".indexOf('{title}')", **WORKS)  # fmt: skip
+    app.js(f"positionViewAtIndex({place}, ListView.Center)", **WORKS)
+    app.settle()
+    app.press_again(f"Expandir {title}", in_=WORKS)
+    app.settle()
+    app.press("Seleccionar Segunda travesía", in_=WORKS)
+    expect(app.sees("1 anime", in_=CHOSEN), "one work chosen in Lista")
+    app.click("Portadas")
+    expect(app.js("partly && !selected && !fan.open", **card) and badges() == 0,
+           "partly shown on its single corner in Portadas")  # fmt: skip
+    app.click(like=title, in_=WORKS)
+    expect(app.sees("1 franquicia · 4 animes", in_=CHOSEN) and app.js("selected && !partly", **card),
+           "clicking a partly chosen franchise in Portadas selects it whole")  # fmt: skip
+    app.key("Esc")
 
 
 @flow("franchise-posters")
 def franchise_posters(app):
-    """A franchise opens under the pointer or the keyboard, and each of its works is a press away, in
-    the way chosen in Ajustes."""
+    """A franchise shows its works as Tomos under the pointer or the keyboard: each opens on click when
+    not selecting, while selecting treats the franchise as one atomic unit; Apariencia keeps only Tema."""
     app.long_franchise("A media tarde")
     title = "A media tarde"
-    for name, way in {"De lado": "side", "Tomos": "books"}.items():
-        app.key("Ctrl+,")
-        app.js("openAt('appearance')", name="settingsDialog")
-        app.settle()
-        app.click(name, in_={"type": "FranchisePosterChoice"})
-        expect(app.js("app.settings.franchisePosters") == way, f"{name} kept")
-        app.key("Esc")
-        app.click("Animes", role="ListItem")
-        works = app.js("inside.map(work => work.slug)", label=title, type="PosterCard")
+    card = {"like": title, "type": "PosterCard"}
 
-        app.hover(title, in_=WORKS)
-        app.wait("open", type="FranchiseStack", nth=0)
-        x, y, width, _ = app.find(like=title, type="PosterCard", in_=WORKS)[0]["box"]
-        app.step(at=[x + width * 0.8, y + width], ms=300)
-        expect(app.js("fan.pointed", like=title, type="PosterCard") == -1, f"the poster is all its own, {name}")
-        seen = app.js("fan.shown", like=title, type="PosterCard")
-        for number in range(1, seen + 1):
-            rest_on(app, title)
-            app.step(at=work_place(app, title, number), ms=300)
-            ahead = app.js("fan.pointed", like=title, type="PosterCard")
-            expect(ahead == number - 1, f"the work pointed at, {number}, not {ahead + 1}, {name}")
-        order = [seen - 1]
-        last, _ = work_place(app, title, seen)
-        for left in range(0, int(width / 2), 5):
-            app.step(at=[last - left, y + width])
-            now = app.js("fan.pointed", like=title, type="PosterCard")
-            order += [now] if now != order[-1] else []
-        back = list(range(seen - 1, -1, -1))
-        expect(order in (back, [*back, -1]), f"one after another back to the poster, not {order}, {name}")
-        rest_on(app, title)
-        app.step(at=work_place(app, title, 2), ms=300)
-        app.step(button="down", held="Ctrl")
-        app.step(button="up", held="Ctrl")
-        app.settle()
-        expect(app.js("Object.keys(picked)", type="LibraryGrid") == [works[1]], f"that work alone with Ctrl, {name}")
-        expect(app.js("partly", like=title, type="PosterCard"), f"a part of the franchise, {name}")
-        app.step(at=work_place(app, title, 1), ms=300)
-        said = app.js("[workAhead?.place, fan.ahead]", like=title, type="PosterCard")
-        expect(said == [2, 0], f"it says which one is pointed at, with none in front of the marks, not {said}, {name}")
-        app.step(button="down", held="Ctrl")
-        app.step(button="up", held="Ctrl")
-        app.settle()
-        chosen = app.js("Object.keys(picked).sort()", type="LibraryGrid")
-        expect(chosen == sorted(works[:2]), f"another of them with Ctrl, not {chosen}, {name}")
-        # With some chosen a plain click is that of the one it says; on the poster, of the franchise.
-        for left in (works[1:2], works[:2]):
-            app.step(button="down")
-            app.step(button="up")
-            app.settle()
-            chosen = app.js("Object.keys(picked).sort()", type="LibraryGrid")
-            expect(chosen == sorted(left), f"the work it says by a click, not {chosen}, {name}")
-        app.send("away")
-        app.settle()
-        rest_on(app, title)
-        app.step(button="down")
-        app.step(button="up")
-        app.settle()
-        expect(app.sees("1 franquicia · 24 animes", in_=CHOSEN), f"all of them by the poster, {name}")
-        app.step(at=work_place(app, title, 1), ms=300)
-        marks = app.js("fan.picks.filter(on => on).length", like=title, type="PosterCard")
-        expect(marks == len(works), f"the mark of each while all are chosen, not {marks}, {name}")
-        app.key("Esc")
-        app.send("away")
-        app.settle()
-        rest_on(app, title)
-        app.step(at=work_place(app, title, 2), ms=300)
-        app.step(button="down")
-        app.step(button="up")
-        app.settle()
-        expect(app.js("libraryPage.selected") == works[1], f"the third work by the pointer, {name}")
-        app.key("Alt+Left")
-        app.click(like=title, in_=WORKS)
-        expect(app.sees(title, name="pageTitle"), f"the franchise by its own poster, {name}")
-        app.key("Alt+Left")
+    # Apariencia keeps only Tema (3 SampleChoice tiles, no franchise poster mode selector).
+    app.key("Ctrl+,")
+    app.js("openAt('appearance')", name="settingsDialog")
+    app.settle()
+    expect(app.sees("Oscuro", type="SampleChoice") and app.sees("Claro", type="SampleChoice"),
+           "Tema options shown in Apariencia")  # fmt: skip
+    expect(len(app.find(type="SampleChoice")) == 3 and not app.sees("Portadas de las franquicias"),
+           "only Tema selector remains in Apariencia")  # fmt: skip
+    app.key("Esc")
 
-        app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
-        app.key("Right", "Left", "Ctrl+Right", "Ctrl+Right")
-        expect(", 3 de 24" in app.focus()["labels"][0], f"the third by the keyboard, not {app.focus()}")
-        expect(app.js("fan.fanned", like=title, type="PosterCard") == (way == "side"), f"fanned, {name}")
-        app.key("Esc")
-        expect(app.focus()["labels"][0].startswith(title), "Esc back to the franchise")
-        app.key("Ctrl+Right", "Return")
-        expect(app.js("libraryPage.selected") == works[0], f"the second work with Intro, {name}")
-        app.key("Alt+Left")
+    app.click("Animes", role="ListItem")
+    works = app.js("inside.map(work => work.slug)", label=title, type="PosterCard")
 
-        # With something chosen Intro chooses, as on the card, where the keyboard was inside too.
-        app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
-        app.key("Right", "Left", "Ctrl+Right", "Space")
-        expect(app.sees("1 franquicia · 24 animes", in_=CHOSEN), f"the franchise by the space bar, {name}")
-        app.key("Return")
-        expect(not app.sees(in_=CHOSEN), f"let go of with Intro, {name}")
-        expect(app.sees(like=title, in_=WORKS), f"nothing opened by it, {name}")
+    app.hover(title, in_=WORKS)
+    app.wait("open", type="FranchiseStack", nth=0)
+    x, y, width, _ = app.find(**card, in_=WORKS)[0]["box"]
+    app.step(at=[x + width * 0.5, y + width], ms=300)
+    expect(app.js("fan.pointed", **card) == -1, "the poster is all its own")
+    seen = app.js("fan.shown", **card)
+    expect(seen == 6, f"six Tomos spines shown, not {seen}")
+    for number in range(1, seen + 1):
+        rest_on(app, title)
+        app.step(at=work_place(app, title, number), ms=300)
+        ahead = app.js("fan.pointed", **card)
+        expect(ahead == number - 1, f"the work pointed at, {number}, not {ahead + 1}")
+    order = [seen - 1]
+    last, _ = work_place(app, title, seen)
+    for left in range(0, int(width / 2), 5):
+        app.step(at=[last - left, y + width])
+        now = app.js("fan.pointed", **card)
+        order += [now] if now != order[-1] else []
+    back = list(range(seen - 1, -1, -1))
+    expect(order in (back, [*back, -1]), f"one after another back to the poster, not {order}")
+
+    # Ctrl+click on an open spine selects the whole franchise atomically (never a single spine).
+    rest_on(app, title)
+    app.step(at=work_place(app, title, 2), ms=300)
+    app.step(button="down", held="Ctrl")
+    app.step(button="up", held="Ctrl")
+    app.settle()
+    expect(app.sees("1 franquicia · 24 animes", in_=CHOSEN), "whole franchise chosen with Ctrl on a spine")
+    expect(app.js("selected && !partly && !fan.open", **card), "whole selected and spines closed")
+    # While selecting, hovering and clicking anywhere on the franchise toggles the whole franchise cleanly.
+    app.step(at=[x + width * 0.9, y + width], ms=300)
+    app.settle()
+    expect(app.js("!fan.open && fan.unfold === 0", **card), "spines do not open while selecting")
+    app.step(button="down")
+    app.step(button="up")
+    app.settle()
+    expect(not app.sees(in_=CHOSEN), "clicking while selecting clears the whole franchise")
+
+    # Direct click on a spine opens that anime; clicking the poster opens the franchise page.
+    app.send("away")
+    app.settle()
+    rest_on(app, title)
+    app.step(at=work_place(app, title, 2), ms=300)
+    app.step(button="down")
+    app.step(button="up")
+    app.settle()
+    expect(app.js("libraryPage.selected") == works[1], "the third work by the pointer")
+    app.key("Alt+Left")
+    app.click(like=title, in_=WORKS)
+    expect(app.sees(title, name="pageTitle"), "the franchise by its own poster")
+    app.key("Alt+Left")
+
+    app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
+    app.key("Right", "Left", "Ctrl+Right", "Ctrl+Right")
+    expect(", 3 de 24" in app.focus()["labels"][0], f"the third by the keyboard, not {app.focus()}")
+    app.key("Esc")
+    expect(app.focus()["labels"][0].startswith(title), "Esc back to the franchise")
+    app.key("Ctrl+Right", "Return")
+    expect(app.js("libraryPage.selected") == works[0], "the second work with Intro")
+    app.key("Alt+Left")
+
+    # With something chosen Intro chooses, as on the card, where the keyboard was inside too.
+    app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
+    app.key("Right", "Left", "Ctrl+Right", "Space")
+    expect(app.sees("1 franquicia · 24 animes", in_=CHOSEN), "the franchise by the space bar")
+    app.key("Return")
+    expect(not app.sees(in_=CHOSEN), "let go of with Intro")
+    expect(app.sees(like=title, in_=WORKS), "nothing opened by it")
 
 
 def rest_on(app, title):
@@ -4419,15 +4426,15 @@ def work_place(app, title, number):
     """Where in the window so many a work behind the poster of a franchise is seen, or will be once open."""
     x, y, width, _ = app.find(like=title, type="PosterCard", in_=WORKS)[0]["box"]
     before = number - 1
-    begins, seen = app.js(f"fan.fanned || fan.unfold > 0 ? [fan.beginsAt({before}), {number} < fan.shown ? fan.beginsAt({number}) - fan.beginsAt({before}) : fan.strip]"
+    begins, seen = app.js(f"fan.unfold > 0 ? [fan.beginsAt({before}), {number} < fan.shown ? fan.beginsAt({number}) - fan.beginsAt({before}) : fan.strip]"
                           f" : [fan.edge + fan.strip * {before}, fan.strip]", like=title, type="PosterCard")
     return [x + begins + seen * 0.3, y + width]
 
 
 @flow("franchise-drawn")
 def franchise_drawn(app):
-    """What answers the hand is what is drawn under it, also while it opens; one that trembles between two
-    changes nothing; and with the window at another size all of it fits again."""
+    """A hand that trembles between two Tomos borders changes nothing, and volumes always stay inside
+    their card and gap across window sizes without overlapping neighbours."""
     app.click("Animes", role="ListItem")
 
     def resize(width):
@@ -4454,41 +4461,6 @@ def franchise_drawn(app):
         app.settle()
         rest_on(app, f"A {number}")
 
-    # Where each is drawn, from the left of the window.
-    def drawn(number):
-        x, y, width, _ = app.find(**card(number), in_=WORKS)[0]["box"]
-        sides = app.js("[0, 1, 2, 3].map(place => fan.edge + fan.asideAt(place))", **card(number))
-        return [x + side for side in sides], y + width * 0.9
-
-    for number, choosing in ((fewer, False), (columns, True)):
-        if choosing:
-            app.send("away")
-            app.settle()
-            app.press(f"Seleccionar A {fewer - 1}", in_=WORKS)
-        for came, goes in itertools.permutations((1, 2, 3), 2):
-            come(number)
-            app.step(at=work_place(app, f"A {number}", came), ms=16)
-            for _ in range(40):
-                app.step(ms=16)
-                if app.js("fan.fan > 0.2", **card(number)):
-                    break
-            sides, middle = drawn(number)
-            at = (sides[goes - 1] + sides[goes]) / 2
-            app.step(at=[at, middle], ms=1)
-            sides, _ = drawn(number)
-            pointed, opening = app.js("[fan.pointed, fan.fan]", **card(number))
-            expect(0.2 < opening < 1, f"while it opens, not at {opening}")
-            expect(pointed >= 0 and sides[pointed] - 2.5 <= at < sides[pointed + 1] + 2.5,
-                   f"the one that is drawn there, not {pointed + 1}, {number}, {came} to {goes}")
-            if choosing:
-                app.step(button="down")
-                app.step(button="up")
-                chosen = app.js("inside.findIndex(work => picked[work.slug])", **card(number))
-                expect(chosen == pointed, f"the one that is lit by a click, not {chosen + 1}, {came} to {goes}")
-                app.step(button="down")
-                app.step(button="up")
-    app.key("Esc")
-
     def trembles(number, place):
         said = []
         for frame in range(24):
@@ -4496,32 +4468,23 @@ def franchise_drawn(app):
             said.append(app.js("[fan.pointed, fan.inside]", **card(number)))
         return sum(one != other for one, other in itertools.pairwise(said))
 
-    for way in ("side", "books"):
-        app.js(f"app.settings.franchisePosters = '{way}'")
-        for number, shift in ((fewer, 0), (columns, 1.5)):
-            for border in (0, 1, 2):
-                come(number)
-                app.step(at=work_place(app, f"A {number}", border + 1), ms=100)
-                if way == "side":
-                    app.wait("fan.fan === 1", **card(number))
-                app.settle()
-                x, y, width, _ = app.find(**card(number), in_=WORKS)[0]["box"]
-                begins = x + app.js(f"{border} ? fan.beginsAt({border}) : fan.brink", **card(number))
-                app.step(at=[begins + 3, y + width * 0.9], ms=300)
-                changes = trembles(number, [begins + shift, y + (25 if border == 0 else width * 0.9)])
-                expect(changes <= 2, f"{changes} changes in a hand that trembles at {border}, {number}, {way}")
-    app.js("app.settings.franchisePosters = 'side'")
+    for number, shift in ((fewer, 0), (columns, 1.5)):
+        for border in (0, 1, 2):
+            come(number)
+            app.step(at=work_place(app, f"A {number}", border + 1), ms=100)
+            app.wait("fan.unfold === 1", **card(number))
+            app.settle()
+            x, y, width, _ = app.find(**card(number), in_=WORKS)[0]["box"]
+            begins = x + app.js(f"{border} ? fan.beginsAt({border}) : fan.frontWidth", **card(number))
+            app.step(at=[begins + 3, y + width * 0.9], ms=300)
+            changes = trembles(number, [begins + shift, y + (25 if border == 0 else width * 0.9)])
+            expect(changes <= 2, f"{changes} changes in a hand that trembles at {border}, {number}")
 
-    def fits(number, width, whole):
-        sides, _ = drawn(number)
-        begins = app.find(**card(number), in_=WORKS)[0]["box"][0]
-        front, each, fanned = app.js("[fan.asideAt(0), fan.each, fan.fanned]", **card(number))
-        expect(begins + front >= 0 and sides[3] <= width, f"in the window, not {begins + front} to {sides[3]} in {width}")
-        if fanned and whole:
-            expect(all(abs(after - before - each) < 0.5 for before, after in itertools.pairwise(sides)), f"all of each, not {sides}")
-        if not fanned:
-            expect(front == 0, f"the poster in its place, not at {front}")
-        return fanned
+    def fits(number, width):
+        x, _, card_w, _ = app.find(**card(number), in_=WORKS)[0]["box"]
+        start, end = app.js("[fan.beginsAt(0), fan.end]", **card(number))
+        expect(x + start >= x and x + end <= width and end < card_w + 20,
+               f"Tomos stays inside card + gap and window, not {x + start}..{x + end} in {width}")  # fmt: skip
 
     for keyboard in (False, True):
         for number, width in ((fewer, 820), (columns, 1150)):
@@ -4532,10 +4495,10 @@ def franchise_drawn(app):
                 app.key(*["Right"] * (number - 1), "Ctrl+Right")
             else:
                 app.step(at=work_place(app, f"A {number}", 2), ms=100)
-            app.wait("fan.fan === 1", **card(number))
+            app.wait("fan.unfold === 1", **card(number))
             for size in (width, 1366):
                 resize(size)
-                expect(fits(number, size, keyboard) or not keyboard, f"still open by the keyboard at {size}")
+                fits(number, size)
             app.key("Esc")
 
 
@@ -4547,7 +4510,6 @@ def franchise_name(app):
     works = app.js("app.library.allWorks()")
     long = next(at for at, work in enumerate(works) if len(work) > 60)
     app.js(f"app.library.createFranchise('{title}', {json.dumps(works[long - 2:long + 4])})")
-    app.js("app.settings.franchisePosters = 'books'")
     app.settle()
     card = {"like": title, "type": "PosterCard"}
     rest_on(app, title)
@@ -4569,90 +4531,55 @@ def franchise_hand(app):
     app.long_franchise(title)
     app.click("Animes", role="ListItem")
     opened = {"like": title, "type": "PosterCard"}
-    for way in ("side", "books"):
-        app.js(f"app.settings.franchisePosters = '{way}'")
+    app.settle()
+    x, y, width, _ = app.find(**opened, in_=WORKS)[0]["box"]
+    left, top, side, _ = app.find(f"Seleccionar {title}", in_=WORKS)[0]["box"]
+    corner = [left + side / 2, top + side / 2]
+    for speed in (300, 2500):
+        app.step(at=[x + 30, y + width * 1.6])
+        app.glide([x + 30, y + width * 1.6], [x + 40, y + width], corner, speed=speed)
+        app.step(button="down")
+        app.step(button="up")
         app.settle()
-        x, y, width, _ = app.find(**opened, in_=WORKS)[0]["box"]
-        left, top, side, _ = app.find(f"Seleccionar {title}", in_=WORKS)[0]["box"]
-        corner = [left + side / 2, top + side / 2]
-        for speed in (300, 2500):
-            app.step(at=[x + 30, y + width * 1.6])
-            app.glide([x + 30, y + width * 1.6], [x + 40, y + width], corner, speed=speed)
-            app.step(button="down")
-            app.step(button="up")
-            app.settle()
-            expect(app.sees("1 franquicia · 24 animes", in_=CHOSEN), f"chosen at {speed} px/s, {way}")
-            app.key("Esc")
+        expect(app.sees("1 franquicia · 24 animes", in_=CHOSEN), f"chosen at {speed} px/s")
+        app.key("Esc")
 
-        middle = y + width * 0.8
-        app.step(at=[x + 40, middle], ms=300)
-        app.wait("fan.open", **opened)
-        beside = x + width + 20  # the gap between two posters
-        app.glide([x + 40, middle], [beside + 10, middle], speed=900)
-        expect(app.js("fan.pointed", **opened) == -1, f"no work under the next poster, {way}")
-        beyond = next(one for one in app.find(type="PosterCard", in_=WORKS) if one["box"][:2] == [beside, y])
-        expect(app.js("hovered", label=beyond["labels"][0], type="PosterCard"), f"the next one has it, {way}")
+    middle = y + width * 0.8
+    app.step(at=[x + 40, middle], ms=300)
+    app.wait("fan.open", **opened)
+    beside = x + width + 20  # the gap between two posters
+    app.glide([x + 40, middle], [beside + 10, middle], speed=900)
+    expect(app.js("fan.pointed", **opened) == -1, "no work under the next poster")
+    beyond = next(one for one in app.find(type="PosterCard", in_=WORKS) if one["box"][:2] == [beside, y])
+    expect(app.js("hovered", label=beyond["labels"][0], type="PosterCard"), "the next one has it")
+    app.send("away")
+    app.wait("!fan.open", **opened)
+    app.settle()
+    for time in ("first", "second"):
+        app.glide([x - 60, middle], [x + width - 10, middle], speed=2500)
+        expect(not app.js("fan.open", **opened), f"nothing opened in passing, the {time} time")
         app.send("away")
         app.settle()
-        for time in ("first", "second"):
-            app.glide([x - 60, middle], [x + width - 10, middle], speed=2500)
-            expect(not app.js("fan.open", **opened), f"nothing opened in passing, {way}, the {time} time")
-            app.send("away")
-            app.settle()
-        for speed in (300, 900):
-            app.glide([x - 60, middle], [x + width - 10, middle], speed=speed)
-            expect(not app.js("fan.open", **opened), f"nothing opened in passing at {speed} px/s, {way}")
-            app.send("away")
-            app.settle()
-
-        # Over the works at its side it opens over the next one, for a hand that stays.
-        if way == "side":
-            app.glide([x + 40, middle], [beside + 30, middle], speed=300)
-            app.settle()
-            expect(not app.js("fan.fanned", **opened), "no fan for a hand that goes by")
-            app.step(at=[x + 40, middle], ms=300)
-            app.step(at=work_place(app, title, 1), ms=100)
-            app.wait("fan.fan === 1", **opened)
-            expect(app.js("fan.pointed", **opened) == 0, "the work the hand was on")
-            app.step(at=work_place(app, title, 3), ms=100)
-            expect(app.js("fan.pointed", **opened) == 2, "one that is over the next poster")
-            expect(not app.js("hovered", label=beyond["labels"][0], type="PosterCard"), "which has no pointer")
-            # Entered by the last one too, each is in front where it is seen, there and back.
-            app.send("away")
-            app.settle()
-            rest_on(app, title)
-            app.step(at=work_place(app, title, 3), ms=100)
-            app.wait("fan.fan === 1", **opened)
-            seen = []
-            here = app.js("fan.edge + fan.strip * 2.3", **opened) + x
-            for place in (here, x + width * 0.8, x + width * 1.6):
-                app.glide([here, middle], [place, middle], speed=200)
-                here = place
-                ahead, first, last = app.js("[fan.pointed, fan.edge + fan.asideAt(fan.pointed), fan.edge + fan.asideAt(fan.pointed + 1)]", **opened)
-                expect(first <= here - x < last or here - x < first and ahead == 0, f"the one under the hand, not {ahead + 1}")
-                seen.append(ahead)
-            expect(seen == [2, 0, 2], f"from the last to the first and back, not {seen}")
-            app.step(at=[beside + width - 20, middle], ms=300)
-            app.wait("!fan.open", **opened)
-            expect(not app.js("fan.fanned", **opened), "closed once left")
-            app.send("away")
-            app.settle()
-
-        # The last to move opens, the pointer or the keyboard.
-        app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
-        app.key("Right", "Left")
-        app.wait("fan.open", **opened)
-        app.step(at=[beside + 40, middle], ms=300)
-        app.step(ms=300)
-        expect(not app.js("fan.open", **opened), f"closed by a pointer elsewhere, {way}")
+    for speed in (300, 900):
+        app.glide([x - 60, middle], [x + width - 10, middle], speed=speed)
+        expect(not app.js("fan.open", **opened), f"nothing opened in passing at {speed} px/s")
         app.send("away")
+        app.settle()
+
+    # The last to move opens, the pointer or the keyboard.
+    app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
+    app.key("Right", "Left")
+    app.wait("fan.open", **opened)
+    app.step(at=[beside + 40, middle], ms=300)
+    app.wait("!fan.open", **opened)
+    expect(not app.js("fan.open", **opened), "closed by a pointer elsewhere")
+    app.send("away")
 
 
 @flow("franchise-edge")
 def franchise_edge(app):
-    """In the last column, where there is no room at the right, the poster of a franchise goes to the left
-    for its works: the one the hand is on stays under it, and the corner and the poster before are
-    reached in one movement."""
+    """In the last column, Tomos volumes stay inside their card and gap without covering the previous
+    poster's badge, and both the corner and the neighbour poster stay directly reachable."""
     app.click("Animes", role="ListItem")
     columns = app.js("columns", **WORKS)
     title, neighbour = f"A {columns}", f"A {columns - 1}"
@@ -4671,122 +4598,35 @@ def franchise_edge(app):
     expect(before[1] == y and x + width + before[2] > app.js("window.width"), "the last of its row")
     middle = y + width * 0.9
 
-    def fan(number):
-        app.send("away")
-        app.settle()
-        rest_on(app, title)
-        place = work_place(app, title, number)
-        app.step(at=place, ms=100)
-        app.wait("fan.fan === 1", **card)
-        app.settle()
-        return place
-
-    # What is over the poster before leaves no piece of its badge, which goes and comes back with it. From
-    # before the fan, which opens by itself under a hand that rests.
-    app.send("away")
-    app.settle()
+    # Opening and unfolding Tomos in the last column never touches the previous poster or its badge.
+    badge = {"type": "NewBadge", "in": {"like": neighbour, "type": "PosterCard"}}
     rest_on(app, title)
-    expect(not app.js("fan.fanned", **card), "no fan yet")
-    badge = {"type": "NewBadge", "in": {"like": neighbour, "type": "PosterCard"}, "hidden": True}
-    for place, last in ((work_place(app, title, 1), 0), ([x + 40, y + width * 2.2], 1)):
-        app.step(at=place, ms=16)
-        said = [app.js("opacity", **badge)]
-        for _ in range(60):
-            app.step(ms=16)
-            said.append(app.js("opacity", **badge))
-        expect(said[0] == 1 - last and said[-1] == last and len({one for one in said if 0 < one < 1}) > 3,
-               f"the badge under the fan goes and comes back little by little, not {said}")
-    # And with the posters in another order as the fan closes, whichever is beside its old place has its own.
-    fan(1)
-    expect(app.js("fanned", **WORKS) == columns - 1, "the posters to know which is open")
-    app.js("app.library.reversed = !app.library.reversed")
-    app.send("away")
-    app.settle()
-    left = app.js("[fanned, Array.from({ length: count }, (_, at) => itemAtIndex(at)).filter(card => card?.covered).length]", **WORKS)
-    expect(left == [-1, 0], f"none under a fan that is not there, not {left}")
-    app.js("app.library.reversed = !app.library.reversed")
-    app.settle()
-
     for number in (1, 2, 3):
-        place = fan(number)
-        left, end, ahead = app.js("[fan.asideAt(0), fan.edge + fan.asideAt(fan.pointed + 1), fan.pointed]", **card)
-        expect(left < -60 and ahead == number - 1, f"opened to the left, with the one the hand was on, {number}")
-        expect(x + end > place[0], f"which is still under the hand, {number}")
-    expect(app.js("fan.edge + fan.asideAt(fan.shown)", **card) + x < app.js("window.width"), "all in the window")
-    for number in (2, 1):
         app.step(at=work_place(app, title, number), ms=100)
-        expect(app.js("fan.pointed", **card) == number - 1, f"back along them, {number}")
+        app.wait("fan.unfold === 1", **card)
+        expect(app.js("fan.pointed", **card) == number - 1, f"volume {number} pointed at in last column")
+        expect(app.js("opacity", **badge) == 1, f"neighbour badge stays untouched on volume {number}")
+    expect(x + app.js("fan.end", **card) < app.js("window.width"), "all volumes stay inside the window")
 
-    # Its poster, where it is drawn, is the franchise: all of it is there for the hand that goes to it.
-    for number, along in ((1, False), (3, False), (3, True)):
-        place = fan(number)
-        left, right = app.js("[fan.asideAt(0), fan.brink]", **card)
-        poster = [x + left * 0.85, middle]
-        app.glide(place, poster, speed=500)
-        if along:
-            app.glide(poster, [x + right * 0.6, middle], speed=500)
-        app.step(ms=400)
-        here = app.js("[fan.fanned, fan.asideAt(0), fan.pointed]", **card)
-        expect(here == [True, left, -1], f"the poster stays under the hand, not {here}, {number}, {along}")
-        app.step(button="down")
-        app.step(button="up")
-        app.settle()
-        expect(app.sees(title, name="pageTitle"), f"the franchise by its poster, {number}, {along}")
-        app.key("Alt+Left")
-
-    # A hand that rests on the poster sees its works too, and it is still on it; on the corner nothing moves.
-    for part in (0.1, 0.4, 0.7):
-        app.send("away")
-        app.settle()
-        app.step(at=[x + width * part, middle], ms=16)
-        for frame in range(50):
-            app.step(ms=16)
-            if frame == 15:
-                expect(not app.js("fan.fanned", **card), f"not at once, {part}")
-        app.settle()
-        here = app.js("[fan.fanned, fan.pointed, fan.brink]", **card)
-        expect(here[:2] == [True, -1] and here[2] > width * part, f"open by a hand that rests, still on the poster, not {here}, {part}")
-    app.send("away")
-    app.settle()
+    # Its corner is reachable from the unfolded shelf, and moving left reaches the neighbour cleanly.
     left, top, side, _ = app.find(f"Seleccionar {title}", in_=WORKS)[0]["box"]
-    app.step(at=[left + side / 2, top + side / 2], ms=16)
-    for _ in range(50):
-        app.step(ms=16)
-    expect(not app.js("fan.fanned", **card), "closed for a hand on its corner")
-
-    # The hand turns: what it goes to is where it was seen.
-    place = fan(1)
-    turn = [place[0] - 20, place[1]]
-    app.glide(place, turn, speed=300)
-    near, far = app.js("[fan.edge + fan.asideAt(1), fan.edge + fan.asideAt(2)]", **card)
-    app.glide(turn, [x + near + (far - near) * 0.9, place[1]], speed=300)
-    expect(app.js("fan.pointed", **card) == 1, "the one it went to did not move away")
-
-    # Its corner is where it is seen, and so is the poster before.
-    place = fan(3)
-    left, top, side, _ = app.find(f"Seleccionar {title}", in_=WORKS)[0]["box"]
-    app.glide(place, [left + side + 10, top + 90], [left + side / 2, top + side / 2], speed=600)
-    app.step(ms=300)
-    fold = app.js("fan.fold", **card)
-    expect(fold > 20, f"turned down by the hand on it, where it is seen, not {fold}")
+    app.glide(work_place(app, title, 3), [left + side / 2, top + side / 2], speed=600)
     app.step(button="down")
     app.step(button="up")
     app.settle()
-    expect(app.sees("1 franquicia · 5 animes", in_=CHOSEN), "chosen by its corner")
+    expect(app.sees("1 franquicia · 5 animes", in_=CHOSEN), "chosen whole by its corner")
     app.key("Esc")
-    place = fan(1)
-    app.glide(place, [before[0] + 40, middle], speed=900)
+    rest_on(app, title)
+    app.glide(work_place(app, title, 1), [before[0] + 40, middle], speed=900)
     app.settle()
-    expect(not app.js("fan.fanned", **card), "closed on the way to the poster before")
-    expect(app.js("fan.asideAt(0)", **card) == 0, "the poster is back in its place")
-    expect(app.js("hovered", like=f"A {columns - 1}", type="PosterCard"), "which has the pointer")
+    expect(app.js("hovered", like=neighbour, type="PosterCard"), "neighbour receives the pointer")
     app.send("away")
 
-    # All of it with the keyboard inside.
+    # Keyboard Ctrl+Right unfolds cleanly in the last column too.
     app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
     app.key(*["Right"] * (columns - 1), "Ctrl+Right")
-    app.wait("fan.fan === 1", **card)
-    expect(app.js("[1, 2, 3].every(place => Math.abs(fan.asideAt(place) - fan.asideAt(place - 1) - fan.wing) < 0.5)", **card), "open whole by the keyboard")
+    app.wait("fan.unfold === 1", **card)
+    expect(app.js("fan.pointed", **card) == 0, "first volume focused with keyboard in last column")
 
 
 @flow("way-back")
