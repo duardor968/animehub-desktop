@@ -1570,11 +1570,16 @@ def downloads_select_again(app):
         return placed() and app.js("returned === null", name="downloadsPage", hidden=True)
 
     app.page("Descargas")
+    line = series_in(app, "A continuación")
     later = series_in(app, "Más tarde")
     slug = slugify(later[0])
+    other = slugify(line[-1])
     app.js(f"window.app.later.remove('{slug}'); window.app.later.catchUp()")
     app.until("it goes", lambda: still() and series_in(app, "Más tarde") == later[1:])
+    app.js("contentY = 0", **DOWNLOADS)
     app.js(f"window.undoLast(); window.app.later.remove('{slug}'); window.app.later.catchUp()")
+    expect(app.js("returned === null", name="downloadsPage", hidden=True),
+           "taking it out again leaves returned null right away")
     app.until("the page rests", still)
     expect(series_in(app, "Más tarde") == later[1:], "out again")
     app.key("Ctrl+z")
@@ -1605,6 +1610,24 @@ def downloads_select_again(app):
     app.settle()
     expect(held(app) == "Descargas", f"the keyboard back on the tab, not on {held(app)}")
     expect(app.js("contentY", **DOWNLOADS) == 0, "without going by the row, which the page would follow")
+
+    # An unrelated series arriving right after undo+remove or during undo settling must not be chased.
+    app.js("contentY = 0", **DOWNLOADS)
+    app.js(f"window.undoLast(); window.app.later.remove('{slug}'); window.app.later.catchUp();"
+           f"window.app.downloads.moveToLater('{other}'); window.app.later.catchUp()")
+    app.until("settled after undo+remove+arrival", still)
+    expect(app.js("contentY", **DOWNLOADS) == 0, "unrelated arrival after undo+remove does not yank scroll")
+    app.js("window.undoLast()")
+    app.until("other back in line", lambda: still() and line[-1] in series_in(app, "A continuación"))
+
+    app.js(f"window.app.downloads.cancelSeries('{slugify(line[0])}'); window.app.downloads.catchUp()")
+    app.until("top row gone", lambda: still() and line[0] not in series_in(app, "A continuación"))
+    app.js("contentY = 0", **DOWNLOADS)
+    app.js(f"window.undoLast(); window.app.downloads.moveToLater('{other}'); window.app.later.catchUp()")
+    expect(app.js("returned === null || returned.length === 1", name="downloadsPage", hidden=True),
+           "unrelated arrival during undo settling is not scooped into returned")
+    app.until("settled during undo+arrival", still)
+    expect(app.js("contentY", **DOWNLOADS) == 0, "unrelated arrival during undo settling does not yank scroll")
 
 
 @flow("downloads-select-out", transfers=True, prepare=half_downloaded,

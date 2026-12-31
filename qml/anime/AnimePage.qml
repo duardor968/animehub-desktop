@@ -109,6 +109,7 @@ Item {
         function onSlugChanged() {
             const returning = Boolean(page.ApplicationWindow.window?.travelling)
             const slug = page.view.slug
+            confirm.close()
             page.keepPlace()
             page.shownSlug = slug
             page.scrolled = false

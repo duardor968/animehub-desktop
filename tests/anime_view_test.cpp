@@ -2531,6 +2531,171 @@ private slots:
         }
     }
 
+    // A JDownloader task already being cancelled (or asked for again on the same id while
+    // JDownloader lets go) is neither re-prompted nor cancelled by a stale confirmation.
+    void jdownloaderCancellingAndAskedAgainAreSpared_data() {
+        QTest::addColumn<QString>("kind");
+        for (const auto* kind : {"series: asked again", "download: asked again",
+                                 "series: already cancelling", "download: already cancelling"}) {
+            QTest::newRow(kind) << QString::fromLatin1(kind);
+        }
+    }
+    void jdownloaderCancellingAndAskedAgainAreSpared() {
+        QFETCH(QString, kind);
+        testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto stop = qScopeGuard([&f] { f.cleanup(); });
+        f.downloadEngine = downloads::DownloadEngine::JDownloaderLocal;
+        auto& jd = f.jds.emplace_back();
+        jd.install(*f.server);
+        f.server->route("GET", "/linkgrabberv2/abort", [](const auto&) {
+            return testing::HttpTestServer::Response{.status = 503};
+        });
+        const auto slug = testing::kFrieren;
+        f.resolveTo(
+            testing::resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1")}}),
+            slug);
+        QVERIFY(f.library->setInLibrary(slug, true));
+        QVERIFY(f.library->syncEpisodes(slug, {{.id = QStringLiteral("1"), .number = 1}}, false));
+        f.makeManager();
+
+        library::LibraryService service(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        AnimeView view(app::Services{*f.api, service, *f.manager, player, settings});
+        view.open(slug);
+
+        QVERIFY(f.enqueueMany(slug, {1}));
+        QTRY_VERIFY_WITH_TIMEOUT(f.taskFor(slug, 1) && f.taskFor(slug, 1)->bytesDone > 0,
+                                 testing::kDownloadTestTimeout);
+        const auto id = f.taskFor(slug, 1)->id;
+        QVERIFY(f.taskOf(id)->handedOver());
+
+        QSignalSpy asked(&view, &AnimeView::cancelConfirmationNeeded);
+        QSignalSpy for_good(&view, &AnimeView::doneForGood);
+        const bool series = kind.startsWith(u"series:");
+        if (series) {
+            view.cancelSeries();
+        } else {
+            view.cancelDownload(1);
+        }
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(for_good.size(), 0);
+
+        f.manager->cancel(id);
+        QVERIFY(f.taskOf(id)->beingCancelled());
+        const bool again = kind.endsWith(u"asked again");
+        if (again) {
+            QVERIFY(f.enqueueMany(slug, {1}));
+            QCOMPARE(f.taskOf(id)->id, id);
+            QCOMPARE(f.taskOf(id)->again, downloads::Again::InLine);
+        }
+
+        if (series) {
+            view.cancelSeries(true);
+        } else {
+            view.cancelDownload(1, true);
+        }
+        QCOMPARE(for_good.size(), 0);
+        QVERIFY(f.taskOf(id)->beingCancelled());
+        if (again) {
+            QCOMPARE(f.taskOf(id)->again, downloads::Again::InLine);
+        } else {
+            // Already cancelling with no new request: asking again neither prompts nor wipes undo.
+            if (series) {
+                view.cancelSeries();
+            } else {
+                view.cancelDownload(1);
+            }
+            QCOMPARE(asked.size(), 1);
+            QCOMPARE(for_good.size(), 0);
+        }
+    }
+
+    // Cancelling a failed episode cancels it for real, and any unconfirmed cancel drops stale asks.
+    void cancellingFailedDownloadWorksAndClearsStalePrompts() {
+        testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto stop = qScopeGuard([&f] { f.cleanup(); });
+        const auto slug = testing::kFrieren;
+        QVERIFY(f.library->setInLibrary(slug, true));
+        QList<api::Episode> eps;
+        for (int n = 1; n <= 4; ++n) {
+            eps.append({.id = QString::number(n), .number = static_cast<double>(n)});
+        }
+        QVERIFY(f.library->syncEpisodes(slug, eps, false));
+
+        const auto seed = [&](double number, TaskState state, qint64 done) -> qint64 {
+            auto task =
+                f.repository->create(slug, number, testing::titleOf(slug), api::Audio::Sub,
+                                     downloads::TaskOrigin::Manual, f.episodePath(slug, number));
+            if (!task) {
+                return 0;
+            }
+            task->state = state;
+            task->bytesDone = done;
+            task->bytesTotal = done > 0 ? done * 2 : 0;
+            if (state == TaskState::Failed) {
+                task->issue = downloads::TaskIssue::NoSource;
+            }
+            return f.repository->save(*task) ? task->id : 0;
+        };
+        const auto id1 = seed(1, TaskState::Failed, 64 * 1024);
+        const auto id2 = seed(2, TaskState::Failed, 0);
+        const auto id3 = seed(3, TaskState::Paused, 64 * 1024);
+        const auto id4 = seed(4, TaskState::Paused, 0);
+        QVERIFY(id1 > 0 && id2 > 0 && id3 > 0 && id4 > 0);
+        f.makeManager();
+
+        library::LibraryService service(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        AnimeView view(app::Services{*f.api, service, *f.manager, player, settings});
+        view.open(slug);
+
+        QSignalSpy asked(&view, &AnimeView::cancelConfirmationNeeded);
+        QSignalSpy for_good(&view, &AnimeView::doneForGood);
+
+        // Failed with partial bytes: prompts, then cancels cleanly.
+        view.cancelDownload(1);
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(for_good.size(), 0);
+        view.cancelDownload(1, true);
+        QCOMPARE(for_good.size(), 1);
+        QCOMPARE(f.manager->task(id1)->state, TaskState::Cancelled);
+
+        // Failed with 0 bytes: cancels immediately without prompting.
+        view.cancelDownload(2);
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(for_good.size(), 2);
+        QCOMPARE(f.manager->task(id2)->state, TaskState::Cancelled);
+
+        // Unconfirmed cancelDownload(4) clears a pending cancelSeries prompt unconditionally.
+        view.cancelSeries();
+        QCOMPARE(asked.size(), 2);
+        view.cancelDownload(4); // 0 bytes, cancels ep 4 and drops series prompt
+        QCOMPARE(for_good.size(), 3);
+        QCOMPARE(f.manager->task(id4)->state, TaskState::Cancelled);
+        view.cancelSeries(true); // must not cancel ep 3
+        QCOMPARE(for_good.size(), 3);
+        QCOMPARE(f.manager->task(id3)->state, TaskState::Paused);
+
+        // Unconfirmed cancelSeries() clears a pending cancelDownload prompt unconditionally.
+        view.cancelDownload(3);
+        QCOMPARE(asked.size(), 3);
+        f.manager->moveToLater({id3});
+        view.cancelSeries(); // nothing in line, still drops cancelDownload prompt
+        f.manager->release({id3});
+        f.manager->pause(id3);
+        view.cancelDownload(3, true); // stale prompt must not cancel ep 3
+        QCOMPARE(for_good.size(), 3);
+        QCOMPARE(f.manager->task(id3)->state, TaskState::Paused);
+    }
+
     // The button that names how many downloads those; the watched ones are asked for apart.
     void theButtonDownloadsWhatItSays() {
         Fixture f;

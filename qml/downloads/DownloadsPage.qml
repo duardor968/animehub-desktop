@@ -188,7 +188,7 @@ Item {
         if (!seatLost)
             return
         reseated = true
-        if (seat !== null && seat.visible)
+        if (seat !== null && seat.visible && seat.enabled)
             seat.forceActiveFocus(InputModality.reason)
         else if (seatPart !== null)
             refocus(seatPart, seatSlug, seatIndex)
@@ -340,8 +340,11 @@ Item {
     // Chosen, it goes by hand: the page stays, and what is under it comes up.
     function taken(row) { return (row as SeriesRow)?.chosen === true }
     function gone(rows, row, index) {
-        if (returned !== null)
+        if (returned !== null) {
             returned = returned.filter(one => one !== row)
+            if (!takingBack && returned.length === 0)
+                returned = null
+        }
         if (row !== anchor)
             return
         if (pointed || taken(row))
@@ -369,19 +372,27 @@ Item {
     // room is made.
     property var returned: null
     property bool chasing: false
+    property bool takingBack: false
     function takeBack(undo) {
         returned = []
         chasing = false
+        takingBack = true
         release()
-        undo()
-        downloads.catchUp()
-        later.catchUp()
-        if (returned.length === 0)
+        try {
+            undo()
+            downloads.catchUp()
+            later.catchUp()
+        } finally {
+            takingBack = false
+        }
+        if (returned !== null && returned.length === 0)
             returned = null
     }
     function came(row) {
-        if (returned === null)
+        if (!takingBack)
             return
+        if (returned === null)
+            returned = []
         returned.push(row)
         released.restart()
     }

@@ -1635,7 +1635,7 @@ void AnimeView::cancelSeries(bool confirmed) {
         QList<qint64> ids;
         for (const auto id : asked) {
             if (const auto task = services_.downloads.task(id);
-                task && task->slug == slug_ && task->inQueue()) {
+                task && task->slug == slug_ && task->inQueue() && !task->beingCancelled()) {
                 ids.append(id);
             }
         }
@@ -1654,20 +1654,22 @@ void AnimeView::cancelSeries(bool confirmed) {
         summary_ = summarize();
         dirty_ |= groups_.action;
     }
+    cancel_asked_ = 0;
+    cancel_series_asked_.clear();
     QList<qint64> ids;
     qint64 partial_bytes = 0;
     for (const auto& task : std::as_const(tasks_)) {
-        if (task.inQueue()) {
+        if (task.inQueue() && !(task.beingCancelled() && task.again == downloads::Again::No)) {
             ids.append(task.id);
-            partial_bytes += downloads::downloadedBytes(task);
+            if (!task.beingCancelled()) {
+                partial_bytes += downloads::downloadedBytes(task);
+            }
         }
     }
-    cancel_series_asked_.clear();
     if (ids.isEmpty()) {
         return;
     }
     if (partial_bytes > 0) {
-        cancel_asked_ = 0;
         cancel_series_asked_ = std::move(ids);
         emit cancelConfirmationNeeded(
             -1, QStringLiteral("¿Cancelar la descarga de %1?").arg(title()),
@@ -1699,18 +1701,25 @@ void AnimeView::cancelDownload(double number, bool confirmed) {
         readTasks();
     }
     const auto asked = confirmed ? std::exchange(cancel_asked_, 0) : 0;
+    if (!confirmed) {
+        cancel_asked_ = 0;
+        cancel_series_asked_.clear();
+    }
     const auto task = episodes_.task(number);
     // Left for later while it was asked about, or taken out and asked for again: it stays.
-    if (!task || (confirmed && (task->held || task->id != asked))) {
+    if (!task || (confirmed && (task->held || task->id != asked || task->beingCancelled()))) {
         return;
     }
     if (task->held) {
         requests_.removeFromLater({task->id});
         return;
     }
-    const auto partial_bytes = downloads::downloadedBytes(*task);
+    if (!confirmed && task->beingCancelled() && task->again == downloads::Again::No) {
+        return;
+    }
+    const auto partial_bytes =
+        task->beingCancelled() ? qint64{0} : downloads::downloadedBytes(*task);
     if (!confirmed && partial_bytes > 0) {
-        cancel_series_asked_.clear();
         cancel_asked_ = task->id;
         emit cancelConfirmationNeeded(
             number,
@@ -1720,10 +1729,7 @@ void AnimeView::cancelDownload(double number, bool confirmed) {
             QStringLiteral("Se borrarán los %1 descargados.").arg(display::bytes(partial_bytes)));
         return;
     }
-    if (!confirmed) {
-        cancel_asked_ = 0;
-    }
-    services_.downloads.cancel(task->id);
+    services_.downloads.cancelAll({task->id});
     emit doneForGood();
 }
 
