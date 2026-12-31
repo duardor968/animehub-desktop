@@ -3242,6 +3242,7 @@ def shelves(app):
 @flow("schedule")
 def schedule(app):
     page = {"name": "schedulePage"}
+    tabs = {"type": "DayTabs", "in": page}
 
     def works():
         """The works on view, by what each card says: «Ō, episodio 9, 15:02, Emitido»."""
@@ -3249,12 +3250,64 @@ def schedule(app):
         return {next(text for text in card["labels"] if ", episodio " in text).split(", episodio ")[0]
                 for card in cards}  # fmt: skip
 
+    def check_divider_and_dot(today_label, sunday_label):
+        today_tab = app.find(today_label, type="TabButton", in_=tabs)
+        expect(len(today_tab) == 1, f"today tab {today_label!r} shown")
+        dot = app.find(name="scheduleTodayDot", in_=tabs)
+        expect(len(dot) == 1, "today dot shown")
+        tbox, dbox = today_tab[0]["box"], dot[0]["box"]
+        expect(tbox[0] < dbox[0] and dbox[0] + dbox[2] < tbox[0] + tbox[2],
+               f"today dot inside {today_label!r}: tab={tbox}, dot={dbox}")  # fmt: skip
+        dom = app.find(sunday_label, type="TabButton", in_=tabs)[0]["box"]
+        div = app.find(name="scheduleWeekDivider", in_=tabs)[0]["box"]
+        week = app.find("Toda la semana", type="TabButton", in_=tabs)[0]["box"]
+        expect(dom[0] + dom[2] < div[0] and div[0] + div[2] < week[0],
+               f"divider between {sunday_label!r} and Toda la semana: dom={dom}, div={div}, week={week}")  # fmt: skip
+
     app.page("Horario")
     today = works()
     expect({"Ō", "Sora no Kagi", "Asagao no Rakugo"} <= today, f"Wednesday's works, not {today}")
-    expect(app.sees("Hoy 18", type="TabButton"), "each day with its date")
+    expect(app.sees("Miércoles 18", type="TabButton", in_=tabs), "today keeps its real weekday and date")
+    expect(not app.sees(like="Hoy ", type="TabButton", in_=tabs), "today never replaced with Hoy")
+    wed = app.find("Miércoles 18", type="TabButton", in_=tabs)[0]
+    expect(any(", hoy" in label for label in wed["labels"]), f"today's accessible name keeps hoy: {wed}")
+    check_divider_and_dot("Miércoles 18", "Domingo 22")
+
+    # Keyboard ←/→/Home/End walks all 8 stops (0..7) without breaking activeFocusOnTab.
+    app.js("itemAt(day).forceActiveFocus(Qt.TabFocusReason)", **tabs)
+    app.settle()
+    app.key("Home")
+    walked = [app.js("currentIndex", **tabs)]
+    for _ in range(7):
+        app.key("Right")
+        walked.append(app.js("currentIndex", **tabs))
+        expect(app.focus()["framed"], f"keyboard focus ring on tab {walked[-1]}")
+    expect(walked == list(range(8)), f"Home then → across all 8 tabs, not {walked}")
+    check_divider_and_dot("Miércoles 18", "Domingo 22")  # today dot stays visible on Toda la semana
+    app.key("Left")
+    expect(app.js("currentIndex", **tabs) == 6, "← from Toda la semana to Domingo")
+    app.key("End")
+    expect(app.js("currentIndex", **tabs) == 7, "End jumps to Toda la semana")
+    app.key("Home", "Right", "Right")
+    expect(app.js("currentIndex", **tabs) == 2, "back to today via keyboard")
+
+    # Compact width (820 px) abbreviates weekday names and fits all 8 tabs + divider without overflow.
+    app.js("width = 820")
+    app.settle()
+    expect(app.js("compact", **tabs), "compact mode below 980 px")
+    expect(app.sees("Mié 18", type="TabButton", in_=tabs), "abbreviated real weekday in compact mode")
+    expect(not app.sees(like="Hoy ", type="TabButton", in_=tabs), "never Hoy in compact mode")
+    expect(app.js("contentWidth <= width", **tabs), "compact day tabs fit without horizontal overflow")
+    check_divider_and_dot("Mié 18", "Dom 22")
+    all_compact = app.find(type="TabButton", in_=tabs)
+    expect(len(all_compact) == 8 and len({round(t["box"][1]) for t in all_compact}) == 1,
+           f"all 8 compact tabs on one row: {all_compact}")  # fmt: skip
+    app.js(f"width = {SIZE.split('x')[0]}")
+    app.settle()
+
     app.click("Viernes 20")
     expect("Hibari Station" in works() and not works() & today, "only Friday's works")
+    check_divider_and_dot("Miércoles 18", "Domingo 22")  # today dot stays visible on another day
     app.click("Solo los que sigo")
     expect("Fūrin Yokochō" not in works(), "only what the library has")
     app.click("Solo los que sigo")
