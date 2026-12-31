@@ -19,18 +19,9 @@ Card {
     property real progress: -1
     property bool owned: false
     property bool quickAtRest: false
-    // A franchise: its other works, {title, posterUrl, place}, how many it has with the first, and how
-    // they show.
+    // A franchise: its other works, {title, posterUrl, place}, and how many it has with the first.
     property var inside: []
     property int workCount: inside.length + 1
-    property string stacking: "side"
-    // How far past its right side they may open, over the next cards.
-    property real room: 0
-    readonly property bool fanned: fan?.fanned ?? false
-    // Those of the card beside it are over this one.
-    property bool covered: false
-    // Which of `inside` are chosen, where some is.
-    property var picks: []
     // Theirs come after the poster, and only on view.
     property bool onView: true
     // It does not go by under the pointer, as with the wheel: a franchise that does is not opened.
@@ -38,7 +29,6 @@ Card {
     // It is becoming another anime, out of view, as a grid that reuses its cards does.
     property bool away: false
     signal workOpened(int index)
-    signal workChosen(int index, bool extend)
     signal workMenuRequested(int index, Item anchor)
     // Of the caption: "bad" for a download that failed.
     property string mood: ""
@@ -49,8 +39,7 @@ Card {
     property bool selected: false
     // Some of the works of a franchise are chosen, not all.
     property bool partly: false
-    // Others are chosen: the whole card chooses, each work of a franchise itself, and its corner is a little
-    // down.
+    // Others are chosen: the whole card chooses, and its corner is a little down.
     property bool selecting: false
     signal chosen(bool extend)
 
@@ -67,8 +56,8 @@ Card {
         return at >= 0 && at < height
     }
 
-    // The shadow of what comes forward, over the cards beside it.
-    z: (fan?.fan ?? 0) > 0 ? 3 : (fan?.spread ?? 0) > 0 ? 2 : 0
+    // Above adjacent cards while its volumes open into the gap.
+    z: (fan?.spread ?? 0) > 0 ? 2 : 0
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Left || event.key === Qt.Key_Right)
             fan?.walk(event)
@@ -108,44 +97,34 @@ Card {
                 above: over
                 works: root.inside
                 total: root.workCount
-                way: root.stacking
                 // Over the corner and a little around it, where it lifts.
                 corner: root.selectable ? mark.height + mark.reach / 2 : 0
-                fold: frame.fold
                 // By the last to move, the pointer or the keyboard: one at a time is open.
                 wanted: InputModality.pointing ? root.pointed && root.still && root.level(hand)
                                                : root.onView && ((root.focusShown && root.still) || focused >= 0)
                 hand: pointer.point.scenePosition
                 selecting: root.selecting
-                picks: root.picks
-                whole: root.selected
-                room: root.room
-                // Its corner stays in the card.
-                before: root.room > 0 ? frontWidth - mark.width : 0
                 loads: root.onView && frame.settled
                 away: root.away
                 onPressed: modifiers => {
-                    if (modifiers & (Qt.ControlModifier | Qt.ShiftModifier))
+                    if (root.selectable && (modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
                         root.chosen(modifiers & Qt.ShiftModifier)
                     else
                         root.click()
                 }
                 onOpened: index => root.workOpened(index)
-                onWorkChosen: (index, modifiers) => root.workChosen(index, modifiers & Qt.ShiftModifier)
                 onMenuRequested: (index, anchor) => root.workMenuRequested(index, anchor)
                 onLeave: root.forceActiveFocus(Qt.TabFocusReason)
             }
         }
         PictureFrame {
             id: frame
-            x: root.fan ? root.fan.asideAt(0) : 0
             width: root.fan?.frontWidth ?? parent.width
             height: art.tall
             radius: 8
-            radii: root.several && root.stacking === "books" ? Qt.vector4d(8, 2, 2, 8) : Qt.vector4d(8, 8, 8, 8)
+            radii: root.several ? Qt.vector4d(8, 2, 2, 8) : Qt.vector4d(8, 8, 8, 8)
             decoded: Qt.size(art.width, art.tall)
             piled: root.several
-            back: root.workAhead !== null && root.stacking !== "books"
             lit: root.lit
             source: root.posterUrl
             marked: !disc.visible
@@ -172,13 +151,9 @@ Card {
                 HoverHandler { id: ribbonHover }
             }
             NewBadge {
-                visible: root.fresh && opacity > 0
+                visible: root.fresh
                 x: 8
                 y: 8
-                // What comes over the poster would leave a piece of it: it goes and comes back with it.
-                property real clear: root.covered ? 0 : 1
-                Behavior on clear { enabled: !root.away; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
-                opacity: clear * (1 - (root.fan?.ahead ?? 0))
             }
             PlayDisc {
                 id: disc
@@ -243,11 +218,11 @@ Card {
         }
     }
 
-    // What of a franchise goes over its poster, and over what is beside it.
+    // What of a franchise unfolds over its poster and into the gap beside it.
     Item {
         id: over
         z: 1
-        width: root.width * 2
+        width: root.width + Theme.posterGap
         height: art.tall
     }
 

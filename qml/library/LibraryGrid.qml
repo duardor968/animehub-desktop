@@ -235,7 +235,6 @@ FocusScope {
         shown: !root.listed && !root.blank
         sourceComponent: LibraryPosters {
             library: root.library
-            stacking: root.app.settings.franchisePosters
             heading: gridHeading
             picked: root.picked
             selecting: root.selecting

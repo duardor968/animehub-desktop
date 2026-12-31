@@ -18,9 +18,8 @@ Item {
     readonly property alias settled: picture.settled
     readonly property alias fold: picture.fold
     // With others behind it: it leaves its shadow on them and has a rim of light on dark, and it does
-    // not grow, for they open. `back`: one of them is in front.
+    // not grow, for they open.
     property bool piled: false
-    property bool back: false
 
     scale: lit && !piled && !Tokens.reducedMotion ? 1.02 : 1
     Behavior on scale { NumberAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
@@ -52,7 +51,7 @@ Item {
         anchors.fill: parent
         radius: root.radius
         source: root.source
-        shade: root.back ? 0.40 : root.lit ? 0 : Tokens.restShade
+        shade: root.lit ? 0 : Tokens.restShade
         edge: root.piled && Tokens.dark && !Tokens.contrast ? Qt.rgba(1, 1, 1, 0.20) : Tokens.pictureEdge
         Behavior on shade { NumberAnimation { duration: Tokens.fast } }
     }

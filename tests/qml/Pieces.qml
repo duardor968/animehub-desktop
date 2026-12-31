@@ -200,12 +200,11 @@ Rectangle {
                 Repeater {
                     model: [
                         { caption: "En emisión · 12 ep.", owned: true, quickAtRest: true, action: "play", progress: 0.4 },
-                        { caption: "De lado", franchise: "side" },
-                        { caption: "Tomos", franchise: "books" },
+                        { caption: "Franquicia", franchise: true },
                         { caption: "Finalizado", fresh: true, action: "download", quickAtRest: true },
                         { caption: "Elegido", selected: true, progress: 0.4 },
                         { caption: "Con otros elegidos", selecting: true },
-                        { caption: "Franquicia, en parte", selecting: true, partly: true, franchise: "side" }
+                        { caption: "Franquicia, en parte", selecting: true, partly: true, franchise: true }
                     ]
                     PosterCard {
                         required property var modelData
@@ -215,7 +214,6 @@ Rectangle {
                         caption: modelData.caption
                         owned: modelData.owned ?? false
                         inside: modelData.franchise ? sheet.franchise.slice(1) : []
-                        stacking: modelData.franchise ?? "side"
                         selectable: !owned // never both on that corner
                         selected: modelData.selected ?? false
                         selecting: modelData.selecting ?? false

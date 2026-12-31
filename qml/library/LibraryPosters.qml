@@ -14,16 +14,9 @@ GridView {
     // The chosen works, by slug; none, and a click opens.
     property var picked: ({})
     property bool selecting: false
-    // How a franchise shows its works: AppSettings.franchisePosters.
-    property string stacking: "side"
 
     readonly property real span: width - 2 * Theme.section
     readonly property int columns: Theme.posterColumns(span)
-    // The franchise whose works are over the next poster, or its own over the one before: the card, which
-    // may be in another place, or be gone, by the time it closes.
-    property Item fan: null
-    readonly property int fanned: fan?.index ?? -1 // qmllint disable missing-property
-    property bool leaning: false
     readonly property int cardWidth: Math.floor((span - (columns - 1) * Theme.posterGap) / columns)
     readonly property real veil: Math.max(0, Math.min(1, (contentY - originY) / 60))
 
@@ -122,9 +115,6 @@ GridView {
         progress: isGroup ? -1 : seen
         fresh: news
         workCount: works.length
-        stacking: root.stacking
-        // To the scroll bar, which has the pointer first.
-        room: lit || fan?.open ? root.width - bar.width - root.leftMargin - x - width : 0
         still: root.still
         GridView.onPooled: away = true
         GridView.onReused: away = false
@@ -135,18 +125,6 @@ GridView {
         selecting: root.selecting
         selected: root.selecting && works.length > 0 && works.every(slug => root.picked[slug] === true)
         partly: root.selecting && !selected && works.some(slug => root.picked[slug] === true)
-
-        onFannedChanged: {
-            if (fanned) {
-                root.leaning = fan.missing > 0
-                root.fan = card
-            } else if (root.fan === card) {
-                root.fan = null
-            }
-        }
-        covered: root.fanned >= 0 && ((root.fanned === index - 1 && index % root.columns > 0)
-                                      || (root.leaning && root.fanned === index + 1))
-        picks: selected || partly ? inside.map(work => root.picked[work.slug] === true) : []
 
         onClicked: {
             root.currentIndex = index
@@ -160,7 +138,6 @@ GridView {
             root.currentIndex = index
             root.opened(inside[at].slug, 0)
         }
-        onWorkChosen: (at, extend) => take("a:" + inside[at].slug, [inside[at].slug], extend)
         onWorkMenuRequested: (at, anchor) => {
             const work = inside[at]
             root.menuRequested(work ? Object.assign({ key: "a:" + work.slug }, work) : card, anchor)
