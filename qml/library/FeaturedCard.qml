@@ -18,11 +18,15 @@ Item {
 
     readonly property bool pictured: String(featured.backdropUrl ?? "") === ""
                                      && String(featured.posterUrl ?? "") !== "" && width >= 520
+    // Computed from child implicit heights so hiding the home page never collapses the hero slot.
+    readonly property real wordsHeight: title.implicitHeight + detail.implicitHeight
+                                        + (progress.value > 0 ? progress.implicitHeight + words.spacing : 0)
+                                        + 2 + actions.implicitHeight + 3 * words.spacing
 
     // The keyboard arrives here from the shelf below: ← from its first card.
     function forceFocus(reason) { title.forceActiveFocus(reason) }
 
-    implicitHeight: words.height
+    implicitHeight: Math.max(wordsHeight, pictured ? poster.height : 0)
 
     TapHandler {
         acceptedButtons: Qt.RightButton
@@ -93,6 +97,7 @@ Item {
             Accessible.ignored: true
         }
         ProgressBar {
+            id: progress
             width: Math.min(parent.width, 280)
             visible: value > 0
             value: Math.max(0, root.featured.progress ?? 0)
@@ -100,6 +105,7 @@ Item {
         }
         Item { width: 1; height: 2 }
         Bar {
+            id: actions
             Button {
                 highlighted: true
                 text: root.featured.actionText ?? ""

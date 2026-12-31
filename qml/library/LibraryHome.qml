@@ -27,8 +27,19 @@ Item {
                                    && !(steps.item as FirstSteps).hidden
     readonly property bool twoZone: width >= 840 && !empty
     readonly property int railWidth: width >= 1000 ? 320 : 288
-    // Cinematic, with «Para ver» whole under it in a 768 px window.
-    readonly property int leadHeight: Math.round(Math.max(280, Math.min(height * 0.43, 460)))
+    readonly property bool hasBanner: !Tokens.contrast && String(library.featured.backdropUrl ?? "") !== ""
+    readonly property bool showOffline: library.scheduleSince !== ""
+    readonly property bool showStale: library.scheduleStale && !showOffline
+    readonly property bool hasNotice: showOffline || showStale
+    // Cinematic with wide art, keeping «Para ver» whole under it; tight with only a poster.
+    readonly property int bannerHeight: Math.round(Math.max(lead.implicitHeight + Tokens.topBarHeight + 48,
+                                                            Math.min(height * 0.36, 340)))
+    readonly property real noticeSpace: showOffline ? offlineNotice.implicitHeight + leadSection.spacing
+                                        : showStale ? staleNotice.implicitHeight + leadSection.spacing : 0
+    readonly property int leadHeight: !hasBanner ? lead.implicitHeight
+                                      : Math.max(lead.implicitHeight,
+                                                 bannerHeight - content.topPadding - Math.round(noticeSpace))
+    readonly property real leadBottom: content.topPadding + leadSection.height
     // The list beside the page: the art's colours reach under it.
     readonly property real leftZone: Math.max(0, (ApplicationWindow.window?.width ?? width) - width)
 
@@ -70,7 +81,7 @@ Item {
         x: -root.leftZone
         y: -page.contentY
         width: parent.width + root.leftZone
-        height: root.leadHeight + 40
+        height: root.leadBottom + 40
         source: root.library.featured.backdropUrl ?? ""
         fallback: root.library.featured.posterUrl ?? ""
         leftZone: root.leftZone
@@ -92,29 +103,56 @@ Item {
             id: content
             x: Theme.section
             width: Math.max(0, Math.min(1280, page.width - 2 * Theme.section))
-            topPadding: root.led ? 0 : Tokens.topBarHeight + (root.guided ? 48 : 24)
+            topPadding: root.led && root.hasBanner && !root.hasNotice ? 0
+                        : Tokens.topBarHeight + (!root.led && root.guided && !root.hasNotice ? 48 : 24)
             bottomPadding: Theme.section
             spacing: 30
 
-            Item {
-                visible: root.led
+            Column {
+                id: leadSection
                 width: parent.width
-                height: root.leadHeight
+                spacing: 20
+                visible: root.led || root.hasNotice
 
-                FeaturedCard {
-                    id: lead
-                    anchors.bottom: parent.bottom
+                OfflineNotice {
+                    id: offlineNotice
+                    visible: root.showOffline
                     width: parent.width
-                    featured: root.library.featured
-                    onOpened: slug => root.openWork(slug)
-                    onActed: {
-                        if (featured.action === "play")
-                            root.app.continueWatching(featured.slug)
-                        else
-                            root.openWork(featured.slug)
+                    since: root.library.scheduleSince
+                    busy: root.library.scheduleRefreshing
+                    onActed: root.library.retrySchedule()
+                }
+                // There is connection, but AnimeHub itself could not bring it up to date.
+                Notice {
+                    id: staleNotice
+                    visible: root.showStale
+                    width: parent.width
+                    text: "El horario no está al día: puede faltar lo más reciente."
+                    action: "Reintentar"
+                    busy: root.library.scheduleRefreshing
+                    onActed: root.library.retrySchedule()
+                }
+
+                Item {
+                    visible: root.led
+                    width: parent.width
+                    height: root.leadHeight
+
+                    FeaturedCard {
+                        id: lead
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        featured: root.library.featured
+                        onOpened: slug => root.openWork(slug)
+                        onActed: {
+                            if (featured.action === "play")
+                                root.app.continueWatching(featured.slug)
+                            else
+                                root.openWork(featured.slug)
+                        }
+                        onNext: (playlist.visible ? playlist : ready).focusRow()
+                        onMenuRequested: anchor => menu.openFor(featured, anchor)
                     }
-                    onNext: (playlist.visible ? playlist : ready).focusRow()
-                    onMenuRequested: anchor => menu.openFor(featured, anchor)
                 }
             }
 
@@ -149,23 +187,6 @@ Item {
                     else
                         root.browseCatalog()
                 }
-            }
-
-            OfflineNotice {
-                visible: root.library.scheduleSince !== ""
-                width: parent.width
-                since: root.library.scheduleSince
-                busy: root.library.scheduleRefreshing
-                onActed: root.library.retrySchedule()
-            }
-            // There is connection, but AnimeHub itself could not bring it up to date.
-            Notice {
-                visible: root.library.scheduleStale && root.library.scheduleSince === ""
-                width: parent.width
-                text: "El horario no está al día: puede faltar lo más reciente."
-                action: "Reintentar"
-                busy: root.library.scheduleRefreshing
-                onActed: root.library.retrySchedule()
             }
 
             PlaylistShelf {
