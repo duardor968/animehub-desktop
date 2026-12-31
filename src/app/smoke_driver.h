@@ -5,6 +5,7 @@
 // straight to the hidden window, never through the desktop.
 #ifndef QT_NO_DEBUG
 
+#include "app_settings.h"
 #include "downloads_view.h"
 #include "smoke_stage.h"
 #include "update_view.h"
@@ -61,9 +62,9 @@ void prefer(QAccessibilityHintsPrivate& hints, Qt::ContrastPreference contrast,
 
 class Driver {
 public:
-    Driver(QQuickWindow* window, QNetworkAccessManager* network, DownloadsView* downloads,
-           UpdateView* updater, quint16 port)
-        : stage_(window, network), downloads_(downloads), updater_(updater) {
+    Driver(QQuickWindow* window, QNetworkAccessManager* network, AppSettings* settings,
+           DownloadsView* downloads, UpdateView* updater, quint16 port)
+        : stage_(window, network), settings_(settings), downloads_(downloads), updater_(updater) {
         // Qt draws every frame of a hidden window on a graphics device it builds for that frame
         // alone, seconds of work on some PCs. Told for a moment that the window is in view, it
         // builds one that lasts. Only Qt's own notes change: the system never shows the window.
@@ -275,6 +276,12 @@ private:
                                          .total = reading.at(1).toInteger(),
                                          .native = reading.at(2).toInteger()});
             }
+            return true;
+        }
+        if (name == u"pick-player") {
+            const auto path = request.value(QStringLiteral("path")).toString();
+            settings_->setPlayerExecutablePicker(
+                [path](platform::PlayerId, const QString&) { return path; });
             return true;
         }
         return fail(QStringLiteral("unknown command: ") + name);
@@ -774,6 +781,7 @@ private:
     }
 
     Stage stage_;
+    AppSettings* settings_;
     DownloadsView* downloads_;
     UpdateView* updater_;
     QTcpSocket socket_;

@@ -28,6 +28,40 @@ QString playerKey(PlayerId id) {
     return {};
 }
 
+std::optional<PlayerId> playerFromKey(const QString& key) {
+    if (key == u"mpv") {
+        return PlayerId::Mpv;
+    }
+    if (key == u"potplayer") {
+        return PlayerId::PotPlayer;
+    }
+    if (key == u"vlc") {
+        return PlayerId::Vlc;
+    }
+    if (key == u"mpc-hc") {
+        return PlayerId::MpcHc;
+    }
+    if (key == u"mpc-be") {
+        return PlayerId::MpcBe;
+    }
+    if (key == u"celluloid") {
+        return PlayerId::Celluloid;
+    }
+    if (key == u"haruna") {
+        return PlayerId::Haruna;
+    }
+    if (key == u"smplayer") {
+        return PlayerId::SmPlayer;
+    }
+    if (key == u"clapper") {
+        return PlayerId::Clapper;
+    }
+    if (key == u"showtime") {
+        return PlayerId::Showtime;
+    }
+    return std::nullopt;
+}
+
 QString playerName(PlayerId id) {
     switch (id) {
     case PlayerId::Mpv:

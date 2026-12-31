@@ -20,6 +20,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
@@ -167,6 +168,19 @@ AppController::AppController(AppPaths paths, QObject* parent)
     settings_ = std::make_unique<AppSettings>(settings_path, paths_.downloads);
     settings_->setIsolated(paths_.isolated);
     settings_->setPortable(paths_.portable);
+    if (!paths_.smoke && QGuiApplication::platformName() != u"offscreen") {
+        settings_->setPlayerExecutablePicker(
+            [](platform::PlayerId id, const QString& initial_directory) {
+                const auto title =
+                    QStringLiteral("Elegir ejecutable de %1").arg(platform::playerName(id));
+#ifdef Q_OS_WIN
+                const auto filter = QStringLiteral("Aplicaciones (*.exe)");
+#else
+                const auto filter = QStringLiteral("Todos los archivos (*)");
+#endif
+                return QFileDialog::getOpenFileName(nullptr, title, initial_directory, filter);
+            });
+    }
 #ifndef QT_NO_DEBUG
     if (paths_.smoke) {
         // Ajustes looks the same whatever this computer has.
@@ -176,12 +190,31 @@ AppController::AppController(AppPaths paths, QObject* parent)
             {.installed =
                  [] {
 #ifdef Q_OS_WIN
-                     return QList<PlayerApp>{{.id = PlayerId::PotPlayer}, {.id = PlayerId::Vlc}};
+                     return QList<PlayerApp>{
+                         {.id = PlayerId::PotPlayer,
+                          .program = QStringLiteral(
+                              "C:/Program Files/DAUM/PotPlayer/PotPlayerMini64.exe")},
+                         {.id = PlayerId::Vlc,
+                          .program = QStringLiteral("C:/Program Files/VideoLAN/VLC/vlc.exe")}};
 #else
-                     return QList<PlayerApp>{{.id = PlayerId::Vlc}, {.id = PlayerId::Showtime}};
+                     return QList<PlayerApp>{
+                         {.id = PlayerId::Vlc, .program = QStringLiteral("/usr/bin/vlc")},
+                         {.id = PlayerId::Showtime,
+                          .program = QStringLiteral("/usr/bin/showtime")}};
 #endif
                  },
-             .byDefault = [] { return std::optional(PlayerApp{.id = PlayerId::Vlc}); }});
+             .byDefault =
+                 [] {
+                     return std::optional(PlayerApp{
+                         .id = PlayerId::Vlc,
+#ifdef Q_OS_WIN
+                         .program = QStringLiteral("C:/Program Files/VideoLAN/VLC/vlc.exe")
+#else
+                         .program = QStringLiteral("/usr/bin/vlc")
+#endif
+                     });
+                 },
+             .pickExecutable = {}});
     }
 #endif
     auto database = storage::Database::open(db_path);

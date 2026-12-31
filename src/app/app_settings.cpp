@@ -52,6 +52,8 @@ const auto kPlayer = QStringLiteral("playback/player");
 const auto kSystemPlayer = QStringLiteral("playback/systemPlayer");
 // The default player whose suggestion was answered.
 const auto kPlayerSuggestionAnswered = QStringLiteral("playback/playerSuggestionAnswered");
+// Manually configured player executables on this computer (`playback/playerPaths/<key>`).
+const auto kPlayerPathsGroup = QStringLiteral("playback/playerPaths/");
 const auto kUserMpvConfig = QStringLiteral("playback/userMpvConfig");
 const auto kAnime4k = QStringLiteral("playback/imageEnhancement");
 // All of them; off, nothing of AnimeHub is told outside its window.
@@ -98,7 +100,7 @@ QList<void (AppSettings::*)()> signalsFor(const QString& key) {
         {kScheduleStartAtMs, {&S::scheduleChanged}},
         {kNativeLimitEnabled, {&S::speedLimitChanged}},
         {kNativeLimitKBps, {&S::speedLimitChanged}},
-        {kPlayer, {&S::playerChanged, &S::playerSuggestionChanged}},
+        {kPlayer, {&S::playerChanged, &S::playerSuggestionChanged, &S::playerExecutableChanged}},
         {kPlayerSuggestionAnswered, {&S::playerSuggestionChanged}},
         {kUserMpvConfig, {&S::userMpvConfigChanged}},
         {kAnime4k, {&S::anime4kChanged}},
@@ -123,6 +125,9 @@ QList<void (AppSettings::*)()> signalsFor(const QString& key) {
         {kScheduleViewMode, {&S::scheduleViewModeChanged}},
         {kScheduleFollowingOnly, {&S::scheduleFollowingOnlyChanged}},
     };
+    if (key.startsWith(kPlayerPathsGroup)) {
+        return {&S::playersChanged, &S::playerChanged, &S::playerExecutableChanged};
+    }
     return kSignals.value(key); // notices already shown and the proxy's keys: no property
 }
 
@@ -139,6 +144,22 @@ void AppSettings::write(const QString& key, const QVariant& value) {
         return;
     }
     settings_.setValue(key, value);
+    unsynced_ = true;
+    for (const auto signal : signalsFor(key)) {
+        if (!pending_.contains(signal)) {
+            pending_.append(signal);
+        }
+    }
+    if (batch_depth_ == 0) {
+        flush();
+    }
+}
+
+void AppSettings::remove(const QString& key) {
+    if (!settings_.contains(key)) {
+        return;
+    }
+    settings_.remove(key);
     unsynced_ = true;
     for (const auto signal : signalsFor(key)) {
         if (!pending_.contains(signal)) {
@@ -272,10 +293,17 @@ void AppSettings::setPlayerSource(PlayerSource source) {
     refreshPlayers();
 }
 
+void AppSettings::setPlayerExecutablePicker(PlayerExecutablePicker picker) {
+    player_source_.pickExecutable = std::move(picker);
+}
+
 void AppSettings::refreshPlayers() {
     installed_players_.reset();
+    player_executable_error_.clear();
+    player_executable_error_key_.clear();
     emit playersChanged();
     emit playerChanged();
+    emit playerExecutableChanged();
     util::inPool(this, player_source_.byDefault,
                  [this](const std::optional<platform::PlayerApp>& player) {
                      if (default_player_ != player) {
@@ -286,8 +314,31 @@ void AppSettings::refreshPlayers() {
                  });
 }
 
+QString AppSettings::playerPath(const QString& key) const {
+    const auto id = platform::playerFromKey(key);
+    if (!id || *id == platform::PlayerId::Mpv) {
+        return {};
+    }
+    return settings_.value(kPlayerPathsGroup + platform::playerKey(*id)).toString().trimmed();
+}
+
+std::optional<platform::PlayerApp>
+AppSettings::resolvedExternalPlayer(platform::PlayerId id) const {
+    const auto manual = playerPath(platform::playerKey(id));
+    if (!manual.isEmpty()) {
+        if (platform::identifyPlayerExecutable(manual) == id) {
+            return platform::PlayerApp{
+                .id = id, .program = QDir::cleanPath(QFileInfo(manual).absoluteFilePath())};
+        }
+        return std::nullopt;
+    }
+    const auto& detected = installedPlayers();
+    const auto it = std::ranges::find(detected, id, &platform::PlayerApp::id);
+    return it != detected.cend() ? std::optional(*it) : std::nullopt;
+}
+
 QString AppSettings::player() const {
-    auto stored = settings_.value(kPlayer).toString();
+    const auto stored = settings_.value(kPlayer).toString();
     if (stored == u"mpv" || stored == u"system") {
         return stored;
     }
@@ -295,30 +346,48 @@ QString AppSettings::player() const {
         return settings_.value(kSystemPlayer, false).toBool() ? QStringLiteral("system")
                                                               : QStringLiteral("mpv");
     }
-    const bool found =
-        std::ranges::any_of(installedPlayers(), [&stored](const platform::PlayerApp& app) {
-            return platform::playerKey(app.id) == stored;
-        });
-    return found ? stored : QStringLiteral("system");
+    if (const auto id = platform::playerFromKey(stored); id && *id != platform::PlayerId::Mpv) {
+        if (platform::supportedPlayers().contains(*id) ||
+            std::ranges::any_of(installedPlayers(),
+                                [id](const platform::PlayerApp& app) { return app.id == *id; })) {
+            return stored;
+        }
+    }
+    return QStringLiteral("system");
 }
 
 void AppSettings::setPlayer(const QString& player) {
+    if (player.isEmpty()) {
+        return;
+    }
     const auto options = playerOptions();
     if (std::ranges::none_of(options, [&player](const QVariant& option) {
-            return option.toMap().value(QStringLiteral("key")).toString() == player;
+            const auto map = option.toMap();
+            return !map.value(QStringLiteral("header")).toBool() &&
+                   map.value(QStringLiteral("key")).toString() == player;
         })) {
         return;
     }
+    const bool cleared_error = !player_executable_error_.isEmpty();
+    player_executable_error_.clear();
+    player_executable_error_key_.clear();
     const Batch batch(*this);
     dismissPlayerSuggestion();
     write(kPlayer, player);
+    if (cleared_error && !pending_.contains(&AppSettings::playerExecutableChanged)) {
+        pending_.append(&AppSettings::playerExecutableChanged);
+    }
 }
 
 QVariantList AppSettings::playerOptions() const {
-    const auto option = [](const QString& key, const QString& name, const QString& detail) {
-        return QVariantMap{{QStringLiteral("key"), key},
-                           {QStringLiteral("name"), name},
-                           {QStringLiteral("detail"), detail}};
+    const auto option = [](const QString& key, const QString& name, const QString& detail,
+                           const QString& row_detail, bool ready, bool external,
+                           bool header = false) {
+        return QVariantMap{
+            {QStringLiteral("key"), key},       {QStringLiteral("name"), name},
+            {QStringLiteral("detail"), detail}, {QStringLiteral("rowDetail"), row_detail},
+            {QStringLiteral("ready"), ready},   {QStringLiteral("external"), external},
+            {QStringLiteral("header"), header}};
     };
     const auto does = [](platform::PlayerId id) {
         return id == platform::PlayerId::Showtime
@@ -330,18 +399,208 @@ QVariantList AppSettings::playerOptions() const {
 #else
     const auto mpv = QStringLiteral("mpv");
 #endif
-    QVariantList options{option(QStringLiteral("mpv"), mpv, does(platform::PlayerId::Mpv))};
+    const auto mpv_detail = does(platform::PlayerId::Mpv);
+    QVariantList options{option(QStringLiteral("mpv"), mpv, mpv_detail, mpv_detail, true, false)};
+
+    const auto supported = platform::supportedPlayers();
+    QList<platform::PlayerId> undetected;
+    for (const auto id : supported) {
+        if (resolvedExternalPlayer(id)) {
+            const auto text = does(id);
+            options.append(
+                option(platform::playerKey(id), platform::playerName(id), text, text, true, true));
+        } else {
+            undetected.append(id);
+        }
+    }
     for (const auto& app : installedPlayers()) {
-        options.append(
-            option(platform::playerKey(app.id), platform::playerName(app.id), does(app.id)));
+        if (app.id != platform::PlayerId::Mpv && !supported.contains(app.id) &&
+            resolvedExternalPlayer(app.id)) {
+            const auto text = does(app.id);
+            options.append(option(platform::playerKey(app.id), platform::playerName(app.id), text,
+                                  text, true, true));
+        }
     }
     // One AnimeHub can follow is followed there too.
+    const auto system_detail = default_player_
+                                   ? platform::playerName(default_player_->id) +
+                                         QStringLiteral(" · ") + does(default_player_->id)
+                                   : QStringLiteral("Abrir un episodio lo marca como visto");
     options.append(option(QStringLiteral("system"), QStringLiteral("Aplicación predeterminada"),
-                          default_player_
-                              ? platform::playerName(default_player_->id) + QStringLiteral(" · ") +
-                                    does(default_player_->id)
-                              : QStringLiteral("Abrir un episodio lo marca como visto")));
+                          system_detail, system_detail, true, false));
+    if (!undetected.isEmpty()) {
+        options.append(
+            option({}, QStringLiteral("Compatibles (no detectados)"), {}, {}, false, false, true));
+        for (const auto id : undetected) {
+            options.append(option(platform::playerKey(id), platform::playerName(id),
+                                  QStringLiteral("No detectado · indicar ejecutable"), does(id),
+                                  false, true));
+        }
+    }
     return options;
+}
+
+QVariantMap AppSettings::playerExecutable() const {
+    const auto current = player();
+    if (current == u"mpv" || current == u"system") {
+        return {};
+    }
+    const auto id = platform::playerFromKey(current);
+    if (!id || *id == platform::PlayerId::Mpv) {
+        return {};
+    }
+    const auto key = platform::playerKey(*id);
+    const auto name = platform::playerName(*id);
+    const auto manual = playerPath(key);
+    const auto& detected = installedPlayers();
+    const auto auto_it = std::ranges::find(detected, *id, &platform::PlayerApp::id);
+
+    QString state;
+    QString detail;
+    bool ready = false;
+    bool warning = false;
+    const bool has_custom = !manual.isEmpty();
+    if (has_custom) {
+        const auto native = QDir::toNativeSeparators(manual);
+        if (platform::identifyPlayerExecutable(manual) == *id) {
+            state = QStringLiteral("manual");
+            detail = QStringLiteral("Ruta manual · %1").arg(native);
+            ready = true;
+        } else {
+            state = QStringLiteral("manual-missing");
+            detail = QStringLiteral("No se encuentra el ejecutable guardado · %1").arg(native);
+            warning = true;
+        }
+    } else if (auto_it != detected.cend()) {
+        state = QStringLiteral("auto");
+        if (!auto_it->flatpakId.isEmpty()) {
+            detail =
+                QStringLiteral("Detectado automáticamente · Flatpak (%1)").arg(auto_it->flatpakId);
+        } else if (!auto_it->program.isEmpty()) {
+            detail = QStringLiteral("Detectado automáticamente · %1")
+                         .arg(QDir::toNativeSeparators(auto_it->program));
+        } else {
+            detail = QStringLiteral("Detectado automáticamente");
+        }
+        ready = true;
+    } else {
+        state = QStringLiteral("missing");
+        detail = QStringLiteral("No detectado · elige su ejecutable para usarlo");
+        warning = true;
+    }
+    const auto error = player_executable_error_key_ == key ? player_executable_error_ : QString();
+    return {{QStringLiteral("key"), key},
+            {QStringLiteral("name"), name},
+            {QStringLiteral("state"), state},
+            {QStringLiteral("detail"), detail},
+            {QStringLiteral("ready"), ready},
+            {QStringLiteral("warning"), warning},
+            {QStringLiteral("hasCustomPath"), has_custom},
+            {QStringLiteral("path"), manual},
+            {QStringLiteral("error"), error}};
+}
+
+bool AppSettings::choosePlayerExecutable(const QString& key) {
+    const auto id = platform::playerFromKey(key);
+    if (!id || *id == platform::PlayerId::Mpv || !player_source_.pickExecutable) {
+        return false;
+    }
+    QString initial_dir;
+    if (const auto manual = playerPath(platform::playerKey(*id)); !manual.isEmpty()) {
+        const QFileInfo info(manual);
+        if (info.dir().exists()) {
+            initial_dir = info.dir().absolutePath();
+        }
+    } else {
+        const auto& detected = installedPlayers();
+        if (const auto it = std::ranges::find(detected, *id, &platform::PlayerApp::id);
+            it != detected.cend() && it->flatpakId.isEmpty() && !it->program.isEmpty()) {
+            const QFileInfo info(it->program);
+            if (info.dir().exists()) {
+                initial_dir = info.dir().absolutePath();
+            }
+        }
+    }
+    const auto picked = player_source_.pickExecutable(*id, initial_dir);
+    if (picked.trimmed().isEmpty()) {
+        return false;
+    }
+    return setPlayerExecutable(platform::playerKey(*id), picked);
+}
+
+bool AppSettings::setPlayerExecutable(const QString& key, const QString& path) {
+    const auto id = platform::playerFromKey(key);
+    if (!id || *id == platform::PlayerId::Mpv) {
+        return false;
+    }
+    const auto local = path.startsWith(u"file:") ? QUrl(path).toLocalFile() : path;
+    const auto trimmed = local.trimmed();
+    if (trimmed.isEmpty()) {
+        return false;
+    }
+    const auto canonical_key = platform::playerKey(*id);
+    const auto fail = [this, &canonical_key](const QString& message) {
+        if (player_executable_error_key_ != canonical_key || player_executable_error_ != message) {
+            player_executable_error_key_ = canonical_key;
+            player_executable_error_ = message;
+            emit playerExecutableChanged();
+        }
+        return false;
+    };
+    const QFileInfo info(trimmed);
+    if (!info.isFile()) {
+        return fail(QStringLiteral("No se encuentra el archivo elegido."));
+    }
+#ifndef Q_OS_WIN
+    if (!info.isExecutable()) {
+        return fail(QStringLiteral("El archivo elegido no tiene permisos de ejecución."));
+    }
+#endif
+    const auto identified = platform::identifyPlayerExecutable(info.absoluteFilePath());
+    if (!identified) {
+        return fail(
+            QStringLiteral("Ese archivo no corresponde a %1.").arg(platform::playerName(*id)));
+    }
+    if (*identified != *id) {
+        return fail(QStringLiteral("Ese ejecutable corresponde a %1, no a %2.")
+                        .arg(platform::playerName(*identified), platform::playerName(*id)));
+    }
+    const auto clean = QDir::cleanPath(info.absoluteFilePath());
+    player_executable_error_.clear();
+    player_executable_error_key_.clear();
+    const Batch batch(*this);
+    write(kPlayerPathsGroup + canonical_key, clean);
+    for (const auto signal : {&AppSettings::playersChanged, &AppSettings::playerChanged,
+                              &AppSettings::playerExecutableChanged}) {
+        if (!pending_.contains(signal)) {
+            pending_.append(signal);
+        }
+    }
+    return true;
+}
+
+void AppSettings::resetPlayerExecutable(const QString& key) {
+    const auto id = platform::playerFromKey(key);
+    if (!id || *id == platform::PlayerId::Mpv) {
+        return;
+    }
+    const bool cleared_error = !player_executable_error_.isEmpty();
+    player_executable_error_.clear();
+    player_executable_error_key_.clear();
+    const Batch batch(*this);
+    remove(kPlayerPathsGroup + platform::playerKey(*id));
+    if (cleared_error && !pending_.contains(&AppSettings::playerExecutableChanged)) {
+        pending_.append(&AppSettings::playerExecutableChanged);
+    }
+}
+
+void AppSettings::clearPlayerExecutableError() {
+    if (player_executable_error_.isEmpty() && player_executable_error_key_.isEmpty()) {
+        return;
+    }
+    player_executable_error_.clear();
+    player_executable_error_key_.clear();
+    emit playerExecutableChanged();
 }
 
 QVariantMap AppSettings::playerSuggestion() const {
@@ -393,10 +652,15 @@ AppSettings::PlayerChoice AppSettings::playerChoice() {
     if (chosen == u"mpv") {
         return {};
     }
-    for (const auto& app : installedPlayers()) {
-        if (platform::playerKey(app.id) == chosen) {
-            return {.kind = playback::PlayerKind::App, .app = app};
+    if (chosen == u"system") {
+        return {.kind = playback::PlayerKind::System, .app = {}};
+    }
+    if (const auto id = platform::playerFromKey(chosen); id && *id != platform::PlayerId::Mpv) {
+        if (auto app = resolvedExternalPlayer(*id)) {
+            return {.kind = playback::PlayerKind::App, .app = std::move(app)};
         }
+        return {.kind = playback::PlayerKind::App,
+                .app = platform::PlayerApp{.id = *id, .program = {}}};
     }
     return {.kind = playback::PlayerKind::System, .app = {}};
 }

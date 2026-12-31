@@ -41,13 +41,17 @@ class AppSettings final : public QObject {
     Q_PROPERTY(
         int nativeLimitKBps READ nativeLimitKBps WRITE setNativeLimitKBps NOTIFY speedLimitChanged)
     Q_PROPERTY(QString speedLimitText READ speedLimitText NOTIFY speedLimitChanged)
-    // "mpv" (the bundled one; on Linux, the system's), one of the players found on this computer
-    // ("vlc", platform::playerKey) or "system". A player that is no longer there counts as
-    // "system".
+    // "mpv" (the bundled one; on Linux, the system's), a platform-supported external player
+    // ("vlc", platform::playerKey) or "system". Unsupported/unknown players fall back to "system".
     Q_PROPERTY(QString player READ player WRITE setPlayer NOTIFY playerChanged)
-    // What "Reproductor" offers, in order: [{key, name, detail}], the key as `player` takes it and
-    // what that player does with the minute, the next episodes and the watched mark.
+    // What "Reproductor" offers, in order: [{key, name, detail, rowDetail, ready, external,
+    // header}]. Ready players come first, then "system", then a non-selectable header and any
+    // undetected platform-supported players.
     Q_PROPERTY(QVariantList playerOptions READ playerOptions NOTIFY playersChanged FINAL)
+    // The executable state of the selected external player: {key, name, state, detail, ready,
+    // warning, hasCustomPath, path, error}; empty for mpv and system.
+    Q_PROPERTY(
+        QVariantMap playerExecutable READ playerExecutable NOTIFY playerExecutableChanged FINAL)
     // The system's default player, when AnimeHub can follow it and does not use it: {text,
     // action, dismiss}, the notice and its two buttons; empty when there is nothing to suggest.
     Q_PROPERTY(
@@ -170,6 +174,12 @@ public:
     [[nodiscard]] QString player() const;
     void setPlayer(const QString& player);
     [[nodiscard]] QVariantList playerOptions() const;
+    [[nodiscard]] QVariantMap playerExecutable() const;
+    [[nodiscard]] QString playerPath(const QString& key) const;
+    Q_INVOKABLE bool choosePlayerExecutable(const QString& key);
+    Q_INVOKABLE bool setPlayerExecutable(const QString& key, const QString& path);
+    Q_INVOKABLE void resetPlayerExecutable(const QString& key);
+    Q_INVOKABLE void clearPlayerExecutableError();
     [[nodiscard]] QVariantMap playerSuggestion() const;
     // Looks for the players again: one may have been installed, removed or made the default since.
     // Reproducción calls it when it opens. The system's default is known a moment later.
@@ -184,6 +194,10 @@ public:
         std::optional<platform::PlayerApp> app;
     };
     [[nodiscard]] PlayerChoice playerChoice();
+    // Prompts for an executable for `id` starting in `initial_directory`; returns the chosen path
+    // or empty when cancelled or unavailable.
+    using PlayerExecutablePicker =
+        std::function<QString(platform::PlayerId id, const QString& initial_directory)>;
     // Where the players come from: this computer, or a test's. `byDefault` runs off this thread,
     // and may end after the settings: it owns what it uses.
     struct PlayerSource {
@@ -191,8 +205,10 @@ public:
         std::function<std::optional<platform::PlayerApp>()> byDefault = [] {
             return platform::defaultPlayer(QStringLiteral("mp4"));
         };
+        PlayerExecutablePicker pickExecutable;
     };
     void setPlayerSource(PlayerSource source);
+    void setPlayerExecutablePicker(PlayerExecutablePicker picker);
     [[nodiscard]] bool userMpvConfig() const;
     void setUserMpvConfig(bool enabled);
     [[nodiscard]] QString anime4k() const;
@@ -297,6 +313,7 @@ signals:
     void playersChanged();
     void speedLimitChanged();
     void playerChanged();
+    void playerExecutableChanged();
     void playerSuggestionChanged();
     void userMpvConfigChanged();
     void anime4kChanged();
@@ -326,6 +343,7 @@ private:
     // Writes `value` under `key` when it differs and announces what it changed; inside a Batch,
     // once at its end with one sync.
     void write(const QString& key, const QVariant& value);
+    void remove(const QString& key);
     void flush();
     // Several writes, one sync and each signal once.
     class Batch {
@@ -352,6 +370,8 @@ private:
     [[nodiscard]] QString startCommand() const;
 
     [[nodiscard]] const QList<platform::PlayerApp>& installedPlayers() const;
+    [[nodiscard]] std::optional<platform::PlayerApp>
+    resolvedExternalPlayer(platform::PlayerId id) const;
 
     mutable QSettings settings_;
     QString default_download_directory_;
@@ -362,6 +382,8 @@ private:
     PlayerSource player_source_;
     mutable std::optional<QList<platform::PlayerApp>> installed_players_;
     std::optional<platform::PlayerApp> default_player_; // as of the last refreshPlayers()
+    QString player_executable_error_key_;
+    QString player_executable_error_;
     bool portable_ = false;
 };
 

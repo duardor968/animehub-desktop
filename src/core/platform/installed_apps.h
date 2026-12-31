@@ -37,9 +37,17 @@ struct PlayerApp {
     friend bool operator==(const PlayerApp&, const PlayerApp&) = default;
 };
 
-// What the settings store ("vlc") and the name people know it by ("VLC").
+// What the settings store ("vlc"), its PlayerId if known, and the name people know it by ("VLC").
 [[nodiscard]] QString playerKey(PlayerId id);
+[[nodiscard]] std::optional<PlayerId> playerFromKey(const QString& key);
 [[nodiscard]] QString playerName(PlayerId id);
+
+// The external players AnimeHub supports on this platform, in display order.
+[[nodiscard]] QList<PlayerId> supportedPlayers();
+
+// Which player an existing runnable executable belongs to, or nullopt when missing, not runnable,
+// or unrecognized.
+[[nodiscard]] std::optional<PlayerId> identifyPlayerExecutable(const QString& path);
 
 // The players of this computer other than mpv, which AnimeHub brings (Windows) or depends on
 // (Linux), in the order of PlayerId.

@@ -142,6 +142,15 @@ QString jdownloaderExecutable() {
                         .filePath(QStringLiteral("JDownloader 2/JDownloader2.exe")));
 }
 
+QList<PlayerId> supportedPlayers() {
+    return {PlayerId::PotPlayer, PlayerId::Vlc, PlayerId::MpcHc, PlayerId::MpcBe};
+}
+
+std::optional<PlayerId> identifyPlayerExecutable(const QString& path) {
+    const auto clean = existing(path);
+    return clean.isEmpty() ? std::nullopt : playerOf(clean);
+}
+
 QList<PlayerApp> installedPlayers() {
     // The player of a default application counts too: a portable copy is known by nothing else.
     QList<PlayerApp> defaults;
@@ -151,7 +160,7 @@ QList<PlayerApp> installedPlayers() {
         }
     }
     QList<PlayerApp> players;
-    for (const auto id : {PlayerId::PotPlayer, PlayerId::Vlc, PlayerId::MpcHc, PlayerId::MpcBe}) {
+    for (const auto id : supportedPlayers()) {
         if (const auto program = installedPlayer(id); !program.isEmpty()) {
             players.append({.id = id, .program = program});
         } else if (const auto it = std::ranges::find(defaults, id, &PlayerApp::id);

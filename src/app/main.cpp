@@ -770,8 +770,8 @@ int main(int argc, char* argv[]) {
 #ifndef QT_NO_DEBUG
         if (driven) {
             const animehub::app::smoke::Driver driver(window, &controller.network(),
-                                                      controller.downloads(), controller.updater(),
-                                                      driverPort);
+                                                      controller.settings(), controller.downloads(),
+                                                      controller.updater(), driverPort);
             const int code = QApplication::exec();
             restart.wanted = controller.restarting();
             return code;

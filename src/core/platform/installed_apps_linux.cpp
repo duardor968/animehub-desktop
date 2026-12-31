@@ -149,6 +149,51 @@ QString jdownloaderExecutable() {
     return script.isFile() && script.isExecutable() ? script.absoluteFilePath() : QString();
 }
 
+QList<PlayerId> supportedPlayers() {
+    return {PlayerId::Vlc,      PlayerId::Celluloid, PlayerId::Haruna,
+            PlayerId::SmPlayer, PlayerId::Clapper,   PlayerId::Showtime};
+}
+
+std::optional<PlayerId> identifyPlayerExecutable(const QString& path) {
+    if (path.isEmpty()) {
+        return std::nullopt;
+    }
+    const QFileInfo info(path);
+    if (!info.isFile() || !info.isExecutable()) {
+        return std::nullopt;
+    }
+    const auto match_name = [](const QString& file_name) -> std::optional<PlayerId> {
+        const auto lower = file_name.toLower();
+        for (const auto& known : kKnownPlayers) {
+            if (lower == known.command) {
+                return known.id;
+            }
+            if (lower.endsWith(u".appimage") && lower.startsWith(known.command)) {
+                const auto next =
+                    lower.size() > known.command.size() ? lower.at(known.command.size()) : QChar();
+                if (next == u'.' || next == u'-' || next == u'_') {
+                    return known.id;
+                }
+            }
+            if (std::ranges::any_of(known.entries, [&file_name](QLatin1StringView entry) {
+                    return !entry.isEmpty() && file_name.compare(entry, Qt::CaseInsensitive) == 0;
+                })) {
+                return known.id;
+            }
+        }
+        return std::nullopt;
+    };
+    if (const auto id = match_name(info.fileName())) {
+        return id;
+    }
+    if (info.isSymLink()) {
+        if (const auto target = info.canonicalFilePath(); !target.isEmpty()) {
+            return match_name(QFileInfo(target).fileName());
+        }
+    }
+    return std::nullopt;
+}
+
 QList<PlayerApp> installedPlayers() {
     QList<PlayerApp> players;
     for (const auto& known : kKnownPlayers) {

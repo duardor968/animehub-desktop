@@ -148,7 +148,8 @@ ColumnLayout {
         ComboBox {
             id: player
             width: 220
-            model: root.settings.playerOptions
+            model: root.settings.playerOptions.filter(
+                       option => !option.header && (option.ready || option.key === root.settings.player))
             textRole: "name"
             valueRole: "key"
             Accessible.name: "Reproductor"

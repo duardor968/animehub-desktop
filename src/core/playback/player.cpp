@@ -224,7 +224,12 @@ std::expected<void, QString> Player::play(PlayRequest request) {
         });
         return {};
     }
-    if (settings.kind == PlayerKind::App && settings.app) {
+    if (settings.kind == PlayerKind::App) {
+        if (!settings.app) {
+            return std::unexpected(
+                QStringLiteral("No se encuentra el reproductor seleccionado. Indica su ejecutable "
+                               "en Ajustes › Reproducción."));
+        }
         return playWithApp(request, settings, *settings.app);
     }
     if (!settings.systemPlayer) {
@@ -276,6 +281,11 @@ Player::Started Player::playWithSystem(const PlayRequest& request) {
 
 Player::Started Player::playWithApp(const PlayRequest& request, const PlayerSettings& settings,
                                     const platform::PlayerApp& app) {
+    if (app.program.isEmpty()) {
+        return std::unexpected(
+            QStringLiteral("No se encuentra %1. Indica su ejecutable en Ajustes › Reproducción.")
+                .arg(platform::playerName(app.id)));
+    }
     switch (app.id) {
     case platform::PlayerId::Mpv:
         return playWithMpv(request, settings, app);
