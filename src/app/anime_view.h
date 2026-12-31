@@ -569,6 +569,18 @@ private:
     void announceJoined(bool was_in_library,
                         const QString& text = QStringLiteral("Añadido a la biblioteca"));
 
+    // What cancelConfirmationNeeded() asked about: kept across JDownloader's own id reuse only
+    // while it is still the same attempt.
+    struct CancelAsked {
+        qint64 id = 0;
+        QString submission;
+        bool wasBeingCancelled = false;
+    };
+    void trackCancelAsked(const downloads::Task& task);
+    void pruneRemovedCancelAsked();
+    [[nodiscard]] bool matchesCancelAsked(const CancelAsked& asked,
+                                          const downloads::Task& task) const;
+
     Services services_;
     QString slug_;
     library::AnimeRecord hint_;
@@ -585,9 +597,9 @@ private:
     QString last_synopsis_;
     QString problem_;
     bool offline_ = false;
-    qint64 cancel_asked_ = 0;           // the download that cancelConfirmationNeeded() asks about
-    QList<qint64> cancel_series_asked_; // the downloads that cancelSeries() asks about
-    QDateTime saved_at_;                // when what is on view was brought
+    std::optional<CancelAsked> cancel_asked_; // the download cancelConfirmationNeeded() asks about
+    QList<CancelAsked> cancel_series_asked_;  // the downloads cancelSeries() asks about
+    QDateTime saved_at_;                      // when what is on view was brought
     std::function<void()> undo_;
     QTimer notify_timer_;
     NotifySnapshot notifier_;

@@ -2696,6 +2696,218 @@ private slots:
         QCOMPARE(f.manager->task(id3)->state, TaskState::Paused);
     }
 
+    // Normal JDownloader abort (no 503): cancel + askAgain finishes before the user confirms,
+    // reusing the same task id with a new submission UUID. Confirming must spare the new download.
+    void normalJdAbortAndAskAgainSparesNewDownload_data() {
+        QTest::addColumn<bool>("series");
+        QTest::newRow("download") << false;
+        QTest::newRow("series") << true;
+    }
+    void normalJdAbortAndAskAgainSparesNewDownload() {
+        QFETCH(bool, series);
+        testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto stop = qScopeGuard([&f] { f.cleanup(); });
+        f.downloadEngine = downloads::DownloadEngine::JDownloaderLocal;
+        auto& jd = f.jds.emplace_back();
+        jd.install(*f.server);
+        const auto slug = testing::kFrieren;
+        f.resolveTo(
+            testing::resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1")}}),
+            slug);
+        QVERIFY(f.library->setInLibrary(slug, true));
+        QVERIFY(f.library->syncEpisodes(slug, {{.id = QStringLiteral("1"), .number = 1}}, false));
+        f.makeManager();
+
+        library::LibraryService service(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        AnimeView view(app::Services{*f.api, service, *f.manager, player, settings});
+        view.open(slug);
+
+        QVERIFY(f.enqueueMany(slug, {1}));
+        QTRY_VERIFY_WITH_TIMEOUT(f.taskFor(slug, 1) && f.taskFor(slug, 1)->bytesDone > 0,
+                                 testing::kDownloadTestTimeout);
+        const auto id = f.taskFor(slug, 1)->id;
+        const auto old_submission = f.taskOf(id)->engineSubmission;
+        QVERIFY(!old_submission.isEmpty());
+
+        QSignalSpy asked(&view, &AnimeView::cancelConfirmationNeeded);
+        QSignalSpy for_good(&view, &AnimeView::doneForGood);
+        if (series) {
+            view.cancelSeries();
+        } else {
+            view.cancelDownload(1);
+        }
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(for_good.size(), 0);
+
+        // Cancel and immediately re-request; let JDownloader complete the abort normally.
+        f.manager->cancel(id);
+        QVERIFY(f.taskOf(id)->beingCancelled());
+        QVERIFY(f.enqueueMany(slug, {1}));
+        QCOMPARE(f.taskOf(id)->again, downloads::Again::InLine);
+        jd.moved = false;
+        QTRY_VERIFY_WITH_TIMEOUT(jd.submissions == 2 && jd.moved && !f.taskOf(id)->beingCancelled(),
+                                 testing::kDownloadTestTimeout);
+        const auto new_submission = f.taskOf(id)->engineSubmission;
+        QVERIFY(!new_submission.isEmpty() && new_submission != old_submission);
+
+        if (series) {
+            view.cancelSeries(true);
+        } else {
+            view.cancelDownload(1, true);
+        }
+        QCOMPARE(for_good.size(), 0);
+        const auto current = f.taskOf(id);
+        QVERIFY(current && !current->beingCancelled() && current->inQueue());
+        QCOMPARE(current->engineSubmission, new_submission);
+    }
+
+    // Mixed active + JD beingCancelled(Again::InLine) cancels both on confirm; Again::Later is
+    // spared by cancelSeries() just like held tasks.
+    void cancelSeriesHandlesMixedActiveAndJdAgain() {
+        testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto stop = qScopeGuard([&f] { f.cleanup(); });
+        f.downloadEngine = downloads::DownloadEngine::JDownloaderLocal;
+        auto& jd = f.jds.emplace_back();
+        jd.install(*f.server);
+        f.server->route("GET", "/linkgrabberv2/abort", [](const auto&) {
+            return testing::HttpTestServer::Response{.status = 503};
+        });
+        const auto slug = testing::kFrieren;
+        f.resolveTo(
+            testing::resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1")}}),
+            slug);
+        QVERIFY(f.library->setInLibrary(slug, true));
+        QVERIFY(f.library->syncEpisodes(slug,
+                                        {{.id = QStringLiteral("1"), .number = 1},
+                                         {.id = QStringLiteral("2"), .number = 2},
+                                         {.id = QStringLiteral("3"), .number = 3}},
+                                        false));
+        auto paused = f.repository->create(slug, 1, testing::titleOf(slug), api::Audio::Sub,
+                                           downloads::TaskOrigin::Manual, f.episodePath(slug, 1));
+        QVERIFY(paused);
+        paused->state = TaskState::Paused;
+        paused->bytesDone = 64 * 1024;
+        paused->bytesTotal = 128 * 1024;
+        QVERIFY(f.repository->save(*paused));
+        const auto id1 = paused->id;
+        f.makeManager();
+
+        library::LibraryService service(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        AnimeView view(app::Services{*f.api, service, *f.manager, player, settings});
+        view.open(slug);
+
+        // Ep 2 handed over to JD, cancelled, then re-requested in line (Again::InLine).
+        QVERIFY(f.enqueueMany(slug, {2}));
+        QTRY_VERIFY_WITH_TIMEOUT(f.taskFor(slug, 2) && f.taskFor(slug, 2)->bytesDone > 0,
+                                 testing::kDownloadTestTimeout);
+        const auto id2 = f.taskFor(slug, 2)->id;
+        f.manager->cancel(id2);
+        QVERIFY(f.taskOf(id2)->beingCancelled());
+        QVERIFY(f.enqueueMany(slug, {2}));
+        QCOMPARE(f.taskOf(id2)->again, downloads::Again::InLine);
+
+        // Ep 3 handed over to JD, cancelled, then re-requested for Later (Again::Later).
+        jd.moved = false;
+        QVERIFY(f.enqueueMany(slug, {3}));
+        QTRY_VERIFY_WITH_TIMEOUT(f.taskFor(slug, 3) && f.taskFor(slug, 3)->bytesDone > 0,
+                                 testing::kDownloadTestTimeout);
+        const auto id3 = f.taskFor(slug, 3)->id;
+        f.manager->cancel(id3);
+        QVERIFY(f.taskOf(id3)->beingCancelled());
+        QVERIFY(f.manager->enqueueMany(slug, {3}, testing::titleOf(slug),
+                                       downloads::TaskOrigin::Manual, {}, std::nullopt,
+                                       downloads::EnqueuePolicy::EnqueueOnly));
+        QCOMPARE(f.taskOf(id3)->again, downloads::Again::Later);
+
+        QSignalSpy asked(&view, &AnimeView::cancelConfirmationNeeded);
+        QSignalSpy for_good(&view, &AnimeView::doneForGood);
+        view.cancelSeries();
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(for_good.size(), 0);
+        view.cancelSeries(true);
+        QCOMPARE(for_good.size(), 1);
+        QCOMPARE(f.taskOf(id1)->state, TaskState::Cancelled);
+        QCOMPARE(f.taskOf(id2)->again, downloads::Again::No);
+        QCOMPARE(f.taskOf(id3)->again, downloads::Again::Later);
+
+        // With only Again::Later remaining, cancelSeries() spares it and does not emit doneForGood.
+        view.cancelSeries();
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(for_good.size(), 1);
+        QCOMPARE(f.taskOf(id3)->again, downloads::Again::Later);
+    }
+
+    // A JD task that was Queued when the prompt opened and hands over to JD before confirm is
+    // still the same asked download and must be cancelled.
+    void jdQueuedHandedOverWhileConfirmOpenIsStillCancelled() {
+        testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto stop = qScopeGuard([&f] { f.cleanup(); });
+        f.downloadEngine = downloads::DownloadEngine::JDownloaderLocal;
+        auto& jd = f.jds.emplace_back();
+        jd.install(*f.server);
+        const auto slug = testing::kFrieren;
+        f.resolveTo(
+            testing::resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1")}}),
+            slug);
+        QVERIFY(f.library->setInLibrary(slug, true));
+        QVERIFY(f.library->syncEpisodes(
+            slug,
+            {{.id = QStringLiteral("1"), .number = 1}, {.id = QStringLiteral("2"), .number = 2}},
+            false));
+        auto paused = f.repository->create(slug, 1, testing::titleOf(slug), api::Audio::Sub,
+                                           downloads::TaskOrigin::Manual, f.episodePath(slug, 1));
+        QVERIFY(paused);
+        paused->state = TaskState::Paused;
+        paused->bytesDone = 64 * 1024;
+        paused->bytesTotal = 128 * 1024;
+        QVERIFY(f.repository->save(*paused));
+        const auto id1 = paused->id;
+        f.makeManager();
+        f.manager->setQueueRunning(false);
+
+        library::LibraryService service(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        AnimeView view(app::Services{*f.api, service, *f.manager, player, settings});
+        view.open(slug);
+
+        QVERIFY(f.enqueueMany(slug, {2}));
+        const auto id2 = f.taskFor(slug, 2)->id;
+        QCOMPARE(f.taskOf(id2)->state, TaskState::Queued);
+        QVERIFY(f.taskOf(id2)->engineSubmission.isEmpty());
+
+        QSignalSpy asked(&view, &AnimeView::cancelConfirmationNeeded);
+        QSignalSpy for_good(&view, &AnimeView::doneForGood);
+        view.cancelSeries();
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(for_good.size(), 0);
+
+        // Hand over ep 2 to JDownloader while the confirmation dialog is open.
+        f.manager->setQueueRunning(true);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved && f.taskOf(id2)->handedOver() &&
+                                     !f.taskOf(id2)->engineSubmission.isEmpty(),
+                                 testing::kDownloadTestTimeout);
+
+        view.cancelSeries(true);
+        QCOMPARE(for_good.size(), 1);
+        QCOMPARE(f.taskOf(id1)->state, TaskState::Cancelled);
+        QTRY_COMPARE_WITH_TIMEOUT(f.taskOf(id2)->state, TaskState::Cancelled,
+                                  testing::kDownloadTestTimeout);
+    }
+
     // The button that names how many downloads those; the watched ones are asked for apart.
     void theButtonDownloadsWhatItSays() {
         Fixture f;
