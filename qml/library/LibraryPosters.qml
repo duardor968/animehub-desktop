@@ -140,7 +140,8 @@ GridView {
         }
         onWorkMenuRequested: (at, anchor) => {
             const work = inside[at]
-            root.menuRequested(work ? Object.assign({ key: "a:" + work.slug }, work) : card, anchor)
+            root.menuRequested(work ? Object.assign({}, work, { key: "a:" + work.slug, fromSpine: true }) : card,
+                               anchor)
         }
         // The keyboard comes along, for Esc and the space bar.
         function take(key, works, extend) {

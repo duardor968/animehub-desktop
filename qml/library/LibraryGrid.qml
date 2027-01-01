@@ -85,9 +85,11 @@ FocusScope {
     }
     // In the menu of a work or a franchise, as it was when it opened.
     property string selectText
+    property bool canSelectWork: true
     function openMenu(row, anchor) {
         const works = row.isGroup ? row.works : [row.slug]
         selectText = works.every(slug => picked[slug] === true) ? "Quitar de la selección" : "Seleccionar"
+        canSelectWork = !row.fromSpine
         if (row.isGroup)
             groupMenu.openFor({ id: row.groupId, title: row.title, works: row.works, key: row.key }, anchor)
         else
@@ -333,6 +335,7 @@ FocusScope {
         onOpened: slug => root.activated(slug)
 
         MenuEntry {
+            wanted: root.canSelectWork
             text: root.selectText
             onTriggered: root.choose(workMenu.work.key, [workMenu.work.slug], false)
         }

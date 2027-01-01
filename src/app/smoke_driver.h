@@ -175,9 +175,21 @@ private:
                 pointer(QEvent::MouseMove, pointed_ = {place[0].toDouble(), place[1].toDouble()},
                         Qt::NoButton, held());
             if (!button.isEmpty()) {
-                pressed_ = button == u"down";
-                pointer(pressed_ ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease, pointed_,
-                        Qt::LeftButton, held(), modifiers(request));
+                const bool right = button.startsWith(u"right-");
+                const bool down = button == u"down" || button == u"right-down";
+                const auto kind = right ? Qt::RightButton : Qt::LeftButton;
+                if (!right)
+                    pressed_ = down;
+                pointer(down ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease, pointed_,
+                        kind, down ? kind : Qt::NoButton, modifiers(request));
+                if (!down && right)
+                    for (auto* menu : openPopups())
+                        if (const auto* parent = menu->property("parent").value<QQuickItem*>();
+                            parent && menu->inherits("QQuickMenu")) {
+                            const auto corner = parent->mapFromScene(pointed_);
+                            menu->setProperty("x", corner.x());
+                            menu->setProperty("y", corner.y());
+                        }
             }
             stage_.step(request.value(QStringLiteral("ms")).toInt());
             const auto file = request.value(QStringLiteral("file")).toString();

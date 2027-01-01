@@ -282,6 +282,15 @@ Item {
         }
     }
 
+    // Persistent anchor for keyboard-opened volume menus: `stops` items are torn down 80 ms after
+    // losing focus to the popup, which would otherwise close a menu anchored to `stop`.
+    Item {
+        id: menuAnchor
+        parent: root.above
+        width: 1
+        height: 1
+    }
+
     // What the keyboard goes to while they are open: one for each, where it is drawn. Closed because the
     // card is out of view, the one it is at stays, and opens them again when it comes back.
     Repeater {
@@ -311,7 +320,14 @@ Item {
             }
             Keys.onReturnPressed: root.opened(index)
             Keys.onEnterPressed: root.opened(index)
-            Keys.onMenuPressed: root.menuRequested(index, stop)
+            Keys.onMenuPressed: event => {
+                event.accepted = true
+                const at = index
+                menuAnchor.x = stop.x
+                menuAnchor.y = 0
+                root.leave()
+                root.menuRequested(at, menuAnchor)
+            }
             Keys.onEscapePressed: root.leave()
 
             FocusRing { target: stop; radiusInside: 2 }

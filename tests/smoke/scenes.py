@@ -373,6 +373,7 @@ def select_corner(app, shot):
     # A franchise whole, by its corner alone, and partially chosen from Lista.
     app.key("Esc")
     app.click("Portadas")
+    app.hover("Hoshikuzu Ferry", in_=GRID)
     app.press("Seleccionar Hoshikuzu Ferry", in_=GRID)
     whole = app.js("app.library.allWorks().filter(slug => slug.startsWith('hoshikuzu-ferry'))")
     app.send("away")

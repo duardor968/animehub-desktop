@@ -4383,6 +4383,42 @@ def franchise_posters(app):
     app.settle()
     expect(not app.sees(in_=CHOSEN), "clicking while selecting clears the whole franchise")
 
+    # Right-clicking a Tomos spine opens its WorkMenu without «Seleccionar» (whole-franchise selection only).
+    app.send("away")
+    app.settle()
+    rest_on(app, title)
+    app.step(at=work_place(app, title, 2), ms=300)
+    app.step(button="right-down")
+    app.step(button="right-up")
+    app.settle()
+    expect(app.sees("Ver ficha", role="MenuItem") and app.sees("Quitar de la franquicia", role="MenuItem"),
+           "right-clicking a Tomos spine opens that work's menu")  # fmt: skip
+    expect(not app.sees("Seleccionar", role="MenuItem") and not app.sees("Quitar de la selección", role="MenuItem"),
+           "spine WorkMenu in Portadas omits selection")  # fmt: skip
+    app.key("Esc")
+    expect(not app.sees("Ver ficha", role="MenuItem"), "Esc closes spine WorkMenu")
+
+    # Standalone cards in Portadas and individual franchise rows in Lista still offer «Seleccionar».
+    standalone = app.js(
+        "Array.from({ length: count }, (_, i) => itemAtIndex(i)).find(c => c && !c.isGroup).text",
+        **WORKS,
+    )
+    app.click(like=standalone, in_=WORKS, right=True)
+    expect(app.sees("Ver ficha", role="MenuItem") and app.sees("Seleccionar", role="MenuItem"),
+           f"standalone card ({standalone}) WorkMenu in Portadas keeps selection")  # fmt: skip
+    app.key("Esc")
+    app.click("Lista")
+    app.press_again(f"Expandir {title}", in_=WORKS)
+    app.settle()
+    child = app.js("itemAtIndex(1).text", **WORKS)
+    app.click(like=child, in_=WORKS, right=True)
+    expect(app.sees("Ver ficha", role="MenuItem") and app.sees("Seleccionar", role="MenuItem"),
+           "expanded franchise row WorkMenu in Lista keeps selection")  # fmt: skip
+    app.key("Esc")
+    app.click("Portadas")
+    app.js("toStart()", **WORKS)
+    app.settle()
+
     # Direct click on a spine opens that anime; clicking the poster opens the franchise page.
     app.send("away")
     app.settle()
@@ -4402,6 +4438,27 @@ def franchise_posters(app):
     expect(", 3 de 24" in app.focus()["labels"][0], f"the third by the keyboard, not {app.focus()}")
     app.key("Esc")
     expect(app.focus()["labels"][0].startswith(title), "Esc back to the franchise")
+
+    # Opening a spine's WorkMenu with keyboard Menu survives past 200 ms, omits «Seleccionar»,
+    # and restores focus cleanly to the franchise card on Esc.
+    app.key("Ctrl+Right")
+    expect(", 2 de 24" in app.focus()["labels"][0], f"second work focused before Menu, not {app.focus()}")
+    app.key("Menu")
+    app.step(ms=250)
+    app.settle()
+    expect(app.sees("Ver ficha", role="MenuItem") and app.sees("Quitar de la franquicia", role="MenuItem"),
+           "keyboard spine WorkMenu stays open past 200 ms")  # fmt: skip
+    expect(not app.sees("Seleccionar", role="MenuItem") and not app.sees("Quitar de la selección", role="MenuItem"),
+           "keyboard spine WorkMenu omits selection")  # fmt: skip
+    app.key("Esc")
+    expect(not app.sees("Ver ficha", role="MenuItem"), "Esc closes keyboard spine WorkMenu")
+    expect(app.focus()["labels"][0].startswith(title),
+           f"Esc restores keyboard focus to franchise card, not {app.focus()}")  # fmt: skip
+    app.key("Menu")
+    expect(app.sees("Ver franquicia", role="MenuItem") and app.sees("Seleccionar", role="MenuItem"),
+           "franchise card Menu still offers whole-franchise selection")  # fmt: skip
+    app.key("Esc")
+
     app.key("Ctrl+Right", "Return")
     expect(app.js("libraryPage.selected") == works[0], "the second work with Intro")
     app.key("Alt+Left")
