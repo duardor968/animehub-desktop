@@ -48,11 +48,11 @@ StackView {
         externalEntry = false
         if (depth > 1) {
             const hadFocus = stack.activeFocus
+            if (hadFocus && ApplicationWindow.window && !ApplicationWindow.window.travelling)
+                ApplicationWindow.window.takeKeyboard()
             pop(null, immediate ? StackView.Immediate : StackView.PopTransition)
             if (immediate && currentItem)
                 currentItem.opacity = 1
-            if (hadFocus && ApplicationWindow.window && !ApplicationWindow.window.travelling)
-                ApplicationWindow.window.takeKeyboard()
         }
     }
 

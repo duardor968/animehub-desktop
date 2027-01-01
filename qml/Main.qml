@@ -109,12 +109,13 @@ ApplicationWindow {
         focusAt[historyIndex] = { item: activeFocusItem }
         travelling = true
         const place = history[index]
+        const sameTab = tabs.currentIndex === place.page
         tabs.currentIndex = place.page
         libraryPage?.restore(place.library)
         if (place.catalog)
             catalogPage?.openWork(place.catalog, true, Boolean(place.catalogExternal))
         else
-            catalogPage?.home()
+            catalogPage?.home(!sameTab)
         historyIndex = index
         travelling = false
         arrive(index, reason)

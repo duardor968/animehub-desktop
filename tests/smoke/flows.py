@@ -6600,8 +6600,16 @@ def catalog_return(app):
     )
     expect(not app.js("catalogPage.externalEntry"), "externalEntry cleared on catalog home")
     expect(app.sees("Episodios recientes"), "catalog browse grid shown")
+    grid_focus = app.focus()
+    expect(
+        grid_focus is not None
+        and grid_focus["shown"]
+        and grid_focus["role"] != "NoRole"
+        and grid_focus["id"] != "CatalogPage.browse",
+        f"mouse click on Ir al catálogo keeps valid focus on catalog grid: {grid_focus}",
+    )
 
-    # Alt+← restores the anime with its dual bar and externalEntry flag intact.
+    # Alt+← restores the anime with its dual bar, externalEntry flag, and valid focus intact.
     app.key("Alt+Left")
     expect(app.sees("Mizu no Kioku", name="pageTitle"), "Alt+← returns to Mizu no Kioku")
     expect(app.js("catalogPage.depth === 2 && catalogPage.externalEntry"), "externalEntry restored by history")
@@ -6609,6 +6617,15 @@ def catalog_return(app):
         app.sees("Volver a Descargas", role="Button", in_=bar)
         and app.sees("Ir al catálogo", role="Button", in_=bar),
         "dual bar restored on history back",
+    )
+    back_focus = app.focus()
+    expect(
+        back_focus is not None
+        and back_focus["shown"]
+        and back_focus["role"] != "NoRole"
+        and back_focus["id"] != "CatalogPage.browse"
+        and "Mizu no Kioku" in back_focus["labels"],
+        f"Alt+← after mouse click on Ir al catálogo lands focus on Mizu no Kioku: {back_focus}",
     )
 
     # 2. Cross-tab from Horario: dual bar shows Horario + Ir al catálogo; both buttons work.
@@ -6647,6 +6664,27 @@ def catalog_return(app):
     )
     app.settle()
     expect(not app.js("catalogPage.externalEntry") and app.sees("Episodios recientes"), "clean catalog grid on tab click")
+
+    # Cross-tab Alt+→ from Descargas to Catálogo grid also skips the pop crossfade flash.
+    app.key("Alt+Left")
+    expect(
+        app.js("tabs.currentIndex === 3 && catalogPage.depth === 2 && catalogPage.externalEntry"),
+        "Alt+← returns to Descargas with cross-tab anime restored in background",
+    )
+    app.send("key", text="Alt+Right", quick=True)
+    expect(
+        app.js(
+            "tabs.currentIndex === 1 && catalogPage.depth === 1 && !catalogPage.busy"
+            " && catalogPage.currentItem.opacity === 1"
+        ),
+        "cross-tab Alt+→ from Descargas to Catálogo grid pops immediately with zero flash",
+    )
+    expect(
+        all(not busy for busy in app.frames("catalogPage.busy", 8)),
+        "zero crossfade frames after cross-tab Alt+→ to Catálogo grid",
+    )
+    app.settle()
+    expect(not app.js("catalogPage.externalEntry") and app.sees("Episodios recientes"), "clean catalog grid on Alt+→")
 
     open_mizu_from_downloads(app)
     app.page("Biblioteca")
@@ -6691,6 +6729,14 @@ def catalog_return(app):
     expect(app.js("catalogPage.depth === 2 && !catalogPage.externalEntry"), "in-catalog entry marked false")
     expect(app.sees("Volver a Catálogo", role="Button"), "single < Catálogo back link for in-catalog browsing")
     expect(not app.sees("Ir al catálogo", role="Button") and not app.sees(**bar), "no dual bar when origin is Catálogo")
+
+    # In-tab Alt+← back to the catalog grid keeps its animated pop transition.
+    app.send("key", text="Alt+Left", quick=True)
+    if app.theme != "contrast":
+        expect(app.js("catalogPage.busy"), "in-tab Alt+← to Catálogo grid keeps animated pop transition")
+    app.until("in-tab Alt+← settled on catalog grid", lambda: app.js("catalogPage.depth === 1 && !catalogPage.busy"))
+    app.key("Alt+Right")
+    app.until("Alt+→ returns to Asagao", lambda: app.sees("Asagao no Rakugo", name="pageTitle"))
 
     app.page("Descargas")
     app.page("Catálogo")
@@ -6817,11 +6863,74 @@ def catalog_return_layout(app):
     app.key("Shift+Tab")
     expect("Ir al catálogo" in app.focus()["labels"], "Shift+Tab returns to Ir al catálogo")
     app.key("Return")
-    app.until("Return on Ir al catálogo opens catalog grid", lambda: app.js("catalogPage.depth === 1"))
+    app.until(
+        "Return on Ir al catálogo opens catalog grid",
+        lambda: app.js("catalogPage.depth === 1 && !catalogPage.busy"),
+    )
     after = app.focus()
     expect(
-        after is not None and after["shown"] and after["framed"] and after["role"] != "NoRole",
+        after is not None
+        and after["shown"]
+        and after["framed"]
+        and after["role"] != "NoRole"
+        and after["id"] != "CatalogPage.browse",
         f"visible framed interactive control holds focus after Return on Ir al catálogo: {after}",
+    )
+
+    # Alt+← back to Mizu no Kioku after Return on Ir al catálogo restores framed focus on a real control.
+    app.key("Alt+Left")
+    app.until(
+        "Alt+← after Return restores Mizu no Kioku",
+        lambda: app.sees("Mizu no Kioku", name="pageTitle") and app.js("catalogPage.depth === 2 && !catalogPage.busy"),
+    )
+    returned = app.focus()
+    expect(
+        returned is not None
+        and returned["shown"]
+        and returned["framed"]
+        and returned["role"] != "NoRole"
+        and returned["id"] != "CatalogPage.browse"
+        and "Mizu no Kioku" in returned["labels"],
+        f"Alt+← after Return on Ir al catálogo focuses framed Mizu no Kioku control, not hidden browse: {returned}",
+    )
+
+    # Mouse click on Ir al catálogo -> Alt+← also lands cleanly with valid focus (never CatalogPage.browse).
+    app.click("Ir al catálogo", role="Button", in_=bar)
+    app.until(
+        "mouse click on Ir al catálogo opens catalog grid",
+        lambda: app.js("catalogPage.depth === 1 && !catalogPage.busy"),
+    )
+    after_click = app.focus()
+    expect(
+        after_click is not None
+        and after_click["shown"]
+        and after_click["role"] != "NoRole"
+        and after_click["id"] != "CatalogPage.browse",
+        f"mouse click on Ir al catálogo keeps valid focus on grid: {after_click}",
+    )
+    app.key("Alt+Left")
+    app.until(
+        "Alt+← after mouse click restores Mizu no Kioku",
+        lambda: app.sees("Mizu no Kioku", name="pageTitle") and app.js("catalogPage.depth === 2 && !catalogPage.busy"),
+    )
+    returned_mouse = app.focus()
+    expect(
+        returned_mouse is not None
+        and returned_mouse["shown"]
+        and returned_mouse["role"] != "NoRole"
+        and returned_mouse["id"] != "CatalogPage.browse"
+        and "Mizu no Kioku" in returned_mouse["labels"],
+        f"Alt+← after mouse click on Ir al catálogo restores valid focus on Mizu no Kioku: {returned_mouse}",
+    )
+    app.key("Tab")
+    tabbed = app.focus()
+    expect(
+        tabbed is not None
+        and tabbed["shown"]
+        and tabbed["framed"]
+        and tabbed["role"] != "NoRole"
+        and tabbed["id"] != "CatalogPage.browse",
+        f"Tab after mouse click -> Alt+← moves cleanly onto framed control: {tabbed}",
     )
 
 
