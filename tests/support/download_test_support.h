@@ -567,7 +567,7 @@ struct FakeDownloadFixture {
                 jdLaunchWait,
                 pollInterval,
                 jdPollInterval,
-                nowLocal,
+                [this] { return nowLocal ? nowLocal() : QDateTime::currentDateTime(); },
                 nowUtc,
                 jdStartPoll,
                 engineRestartDelay,
