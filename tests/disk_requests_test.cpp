@@ -463,6 +463,58 @@ private slots:
         QTest::qWait(DiskRequests::kSaid + 50ms);
         QCOMPARE(awaited.size(), 2);
     }
+
+    // Empty paths run immediately without reusing a sleeping round or dropping act().
+    void emptyPathsStillRunAndDoNotReuseSleepingRound() {
+        disks_->sleep(u"a"_s);
+        requests_->ask(request(u"asleep"_s, u"a"_s));
+        bool ran = false;
+        QVERIFY(requests_->ask(
+            {.who = who_.get(), .what = u"empty"_s, .paths = {}, .act = [&ran] { ran = true; }}));
+        QVERIFY(ran);
+        QCOMPARE(disks_->looks(), QStringList{u"a"_s});
+        disks_->wake(u"a"_s);
+        QTRY_COMPARE(done_, QStringList{u"asleep"_s});
+    }
+
+    // Cancelling or invalidating an asked request clears awaited() while the disk is still asleep.
+    void aCancelledOrDeadRequestStopsWaiting() {
+        QSignalSpy awaited(requests_.get(), &DiskRequests::awaited);
+        disks_->sleep(u"a"_s);
+        auto one = request(u"one"_s, u"a"_s);
+        one.what = u"openFolder"_s;
+        one.asked = true;
+        requests_->ask(one);
+        QTRY_COMPARE(awaited.size(), 1);
+        QVERIFY(awaited.last().first().toBool());
+        requests_->cancel(who_.get(), u"openFolder"_s);
+        QCOMPARE(awaited.size(), 2);
+        QVERIFY(!awaited.last().first().toBool());
+        disks_->wake(u"a"_s);
+        turns();
+        QCOMPARE(done_, QStringList{});
+
+        // A request whose stands() turns false stops waiting as soon as tell() rechecks.
+        disks_->sleep(u"a"_s);
+        bool stands = true;
+        auto two = request(u"two"_s, u"a"_s);
+        two.asked = true;
+        two.stands = [&stands] { return stands; };
+        requests_->ask(two);
+        QTRY_COMPARE(awaited.size(), 3);
+        QVERIFY(awaited.last().first().toBool());
+        stands = false;
+        auto other = std::make_unique<QObject>();
+        auto ping = request(u"ping"_s, u"a"_s);
+        ping.who = other.get();
+        requests_->ask(ping);
+        other.reset();
+        QCOMPARE(awaited.size(), 4);
+        QVERIFY(!awaited.last().first().toBool());
+        disks_->wake(u"a"_s);
+        turns();
+        QCOMPARE(done_, QStringList{});
+    }
 };
 
 QTEST_GUILESS_MAIN(DiskRequestsTest)

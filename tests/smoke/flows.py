@@ -2105,7 +2105,7 @@ def disk_away(app):
     app.until("it is in the bin", lambda: "En disco" not in episode(app, 4) and app.sees("Deshacer"))
     (app.profile / "Disco").rename(app.profile / "Disco fuera")
     app.key("Ctrl+z")
-    waits = f"{away}. Al conectarlo se deshará: Episodio 4 en la Papelera"
+    waits = f"{away}. Se deshará al conectarlo · Episodio 4 en la Papelera"
     app.until("the undo waits for the disk", lambda: app.sees(waits, type="Toast") and app.sees("Cancelar"))
     expect(not app.sees("Deshacer"), "it is being undone already")
     app.click("Añadir a favoritos")
@@ -2123,13 +2123,28 @@ def disk_away(app):
     app.click("Ver episodio 4")
     app.until("mpv plays it to the end, and it is folded away as watched", lambda: not episode(app, 4), 30)
 
-    app.js("app.libraryAnime.trashFile(4)")
-    app.until("it is in the bin again", lambda: app.sees("Deshacer"))
+    settings_page(app, "Almacenamiento")
+    app.until("Almacenamiento has watched episodes", lambda: app.js("app.storage.loaded && app.storage.recoverableCount > 0"))
+    app.click("Mover a la Papelera todos los episodios vistos")
+    app.click("Mover a la Papelera", type="Button")
+    app.until("cleanup undoable", lambda: app.js("app.storage.undoText !== '' && !app.storage.busy"))
+    cleaned_summary = app.js("app.storage.undoText")
+    expect("Se quedan en disco" not in cleaned_summary, f"clean summary without kept clause: {cleaned_summary}")
+    app.key("Esc")
+
+    app.js("app.libraryAnime.trashFile(3)")
+    app.until("episode 3 is in the bin", lambda: app.sees("Deshacer"))
     (app.profile / "Disco").rename(app.profile / "Disco fuera")
     app.click("Deshacer")
-    app.until("it waits", lambda: app.sees(waits, type="Toast"))
+    waits_ep3 = f"{away}. Se deshará al conectarlo · Episodio 3 en la Papelera"
+    app.until("first undo waits", lambda: app.sees(waits_ep3, type="Toast"))
+    app.js("app.storage.undo()")
+    waits_two = f"{away}. Se deshará al conectarlo · {cleaned_summary} · 1 más en espera"
+    app.until("second undo waits with pending count", lambda: app.sees(waits_two, type="Toast"))
     app.click("Cancelar")
-    app.until("given up", lambda: not app.sees(waits, type="Toast"))
+    app.until("cancelling top undo reveals the remaining one", lambda: app.sees(waits_ep3, type="Toast"))
+    app.click("Cancelar")
+    app.until("all given up", lambda: not app.sees(waits_ep3, type="Toast"))
     app.key("Ctrl+z")
     expect(app.js("app.undoWaiting") == "", "nothing waits")
 

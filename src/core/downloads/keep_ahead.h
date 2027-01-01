@@ -108,8 +108,9 @@ public:
     // Asked for anew, a work starts with nothing refused; turned off, it forgets everything.
     library::Stored<void> setRule(const QString& slug, KeepAheadRule rule);
     // Undoes a trip to the bin. Those episodes stay from then on, unless what is undone is the
-    // mark that sent them. Says how many files came back.
-    library::Stored<int> bringBack(const BinnedEpisodes& binned, bool stay = true);
+    // mark that sent them. Says how many files came back (`already`: those already back on disk).
+    library::Stored<int> bringBack(const BinnedEpisodes& binned, bool stay = true,
+                                   int* already = nullptr);
     // The trips to the bin not told yet, those of an earlier session included; told from now on.
     [[nodiscard]] QList<BinnedEpisodes> takeUntold();
     // Looks at the work once its disks answer, which is at once when they are awake, after a mark
@@ -134,10 +135,13 @@ signals:
 private:
     // One work with a rule, as it was the last time it was looked at.
     struct Work {
+        QString title;
+        std::optional<int> year;
         KeepAheadRule rule;
         QSet<double> skipped; // the person does not want it downloaded by itself
         QSet<double> kept;    // the person wants it on disk, watched or not
         QHash<double, QString> onDisk;
+        QSet<QString> extraFiles;    // added to the library since snapshot(), before next look
         QHash<double, QString> away; // on a disk that was not there
         QSet<double> lost;           // named by the copy restored at this start, and not there
         bool unseen = false;         // the copy names some, and they have not been looked for yet
@@ -181,16 +185,18 @@ private:
     };
 
     void later(const QString& slug);
-    // Does `act` with the works that `which` gives, those of each disk once it answers: one that
-    // never does keeps no other. `what` tells it from the rest that waits.
-    void onceTheirDisksAnswer(const QString& what, const std::function<QStringList()>& which,
-                              const std::function<void(const QStringList&)>& act);
-    // The folders of the videos of a work, and the one its downloads go to.
-    [[nodiscard]] QStringList foldersOf(const QString& slug) const;
+    // Does `act` with those of `slugs` whose disks answer, each group on its own disks so one that
+    // sleeps keeps no other. Works whose paths change meanwhile stay for `retry`.
+    void onceTheirDisksAnswer(const QString& what, const QStringList& slugs,
+                              const std::function<void(const QStringList&)>& act,
+                              const std::function<void()>& retry);
+    // The files and folders of a work, and the download folder.
+    [[nodiscard]] library::DiskRequests::Paths pathsOf(const QString& slug) const;
     // Where the disks of those are.
     [[nodiscard]] QString disksOf(const QString& slug) const;
     // The works that changed, a few in each turn of the event loop.
     void lookAtDue();
+    void lookAtDisksChanged();
     void lookAtThese(const QStringList& slugs);
     [[nodiscard]] library::Stored<Episodes> episodesOf(const QString& slug) const;
     // Into `read_`, in a number of queries that does not depend on the works.
@@ -261,6 +267,7 @@ private:
     Services services_;
     QHash<QString, Work> works_;
     QSet<QString> due_;
+    QSet<QString> disks_changed_;
     QHash<QString, Reading> read_; // of the works in `due_`, until they change again
     QList<BinnedEpisodes> untold_;
     QTimer timer_;

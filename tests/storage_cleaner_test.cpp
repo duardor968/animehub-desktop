@@ -130,7 +130,9 @@ private slots:
         cleaner.restore(result.files);
         QVERIFY(restored.wait());
         QCOMPARE(restored.first().at(0).toInt(), 1);
-        QCOMPARE(restored.first().at(1).toInt(), 2);
+        // Only the file removed from the bin is missing; the re-downloaded one is already back in
+        // the library (Design #4, matching LibraryService::restore()).
+        QCOMPARE(restored.first().at(1).toInt(), 1);
         QCOMPARE(QFileInfo(paths[1]).size(), 5); // the new one stays
         QVERIFY(QFile::exists(paths[2]));
         QVERIFY((*fixture.repo->episode(kA, 1))->filePath.isEmpty());

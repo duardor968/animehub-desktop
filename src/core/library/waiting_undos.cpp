@@ -44,6 +44,13 @@ void WaitingUndos::look(quint64 id, bool asked) {
     library_.ask({.who = entry->undo.who,
                   .what = QStringLiteral("undo %1").arg(id),
                   .paths = {.files = entry->undo.files},
+                  .stands =
+                      [self = QPointer(this), id] {
+                          return !self.isNull() &&
+                                 std::ranges::any_of(self->entries_, [id](const Entry& e) {
+                                     return e.id == id && !e.undo.who.isNull();
+                                 });
+                      },
                   .act = [this, id] { answered(id); },
                   .asked = asked});
 }
@@ -74,9 +81,12 @@ WaitingUndos::Entries::const_iterator WaitingUndos::lastAway() const {
 
 std::optional<WaitingUndos::Waiting> WaitingUndos::last() const {
     const auto entry = lastAway();
-    return entry == entries_.cend()
-               ? std::nullopt
-               : std::optional(Waiting{.text = entry->undo.text, .why = *entry->why});
+    if (entry == entries_.cend()) {
+        return std::nullopt;
+    }
+    const auto count = static_cast<int>(std::ranges::count_if(
+        entries_, [](const Entry& e) { return e.why && !e.undo.who.isNull(); }));
+    return Waiting{.text = entry->undo.text, .why = *entry->why, .count = count};
 }
 
 void WaitingUndos::tryLast() {
@@ -87,7 +97,10 @@ void WaitingUndos::tryLast() {
 
 void WaitingUndos::giveUpLast() {
     if (const auto entry = lastAway(); entry != entries_.cend()) {
+        const auto who = entry->undo.who;
+        const auto id = entry->id;
         entries_.erase(entry);
+        library_.cancel(who, QStringLiteral("undo %1").arg(id));
         tell();
     }
 }

@@ -425,6 +425,8 @@ public:
     Q_INVOKABLE void reload();
     // Reverts the change last announced with `undoable` or `quietlyUndoable`.
     Q_INVOKABLE void undo();
+    // Another view took the last change: stop updating this one if a delayed rule answers later.
+    Q_INVOKABLE void forgetUndo();
 
 signals:
     void slugChanged();
@@ -566,13 +568,15 @@ private:
     // Whichever anime the page is of by the time its disk answers.
     void trashNow(const QString& slug, const library::EpisodeRecord& episode, const QString& name);
     void trashWatchedNow(const QString& slug, const QList<double>& watched, bool single);
-    void offerRestore(const QString& text, const QString& slug, QList<library::TrashedFile> files);
-    // WaitingUndos::bringBack of `files`.
+    void offerRestore(const QString& text, const QString& slug, QList<library::TrashedFile> files,
+                      const QString& what = {});
+    // WaitingUndos::bringBack of `files`; `late` is true when it ran after its disk answered later.
     void bringBack(const QString& text, const QList<library::TrashedFile>& files,
-                   std::function<bool()> back);
-    // Of `files` in the bin, those that did not come back; false when it says something.
-    bool sayRestored(const library::Stored<int>& restored,
-                     const QList<library::TrashedFile>& files);
+                   std::function<bool(bool late)> back);
+    // Of `files` in the bin, those that did not come back; false when it says something or
+    // everything was already back on disk.
+    bool sayRestored(const library::Stored<int>& restored, const QList<library::TrashedFile>& files,
+                     int already = 0, bool late = false);
     // Says it when a change of the person's record (a mark, a score) brought it in.
     void announceJoined(bool was_in_library,
                         const QString& text = QStringLiteral("Añadido a la biblioteca"));

@@ -45,8 +45,9 @@ namespace animehub::app::display {
 [[nodiscard]] QString absence(library::FileState why);
 // Why the folder of its videos cannot be opened.
 [[nodiscard]] QString folderAbsence(library::FileState why);
-// The same of what is being undone, which waits for its disk; `text` told what it was.
-[[nodiscard]] QString undoWaits(library::FileState why, const QString& text);
+// The same of what is being undone, which waits for its disk; `text` told what it was, and
+// `count` how many undos wait in all.
+[[nodiscard]] QString undoWaits(library::FileState why, const QString& text, int count = 1);
 // Why a file does not play: where it is, or what the player says.
 [[nodiscard]] QString notPlayed(library::FileState why, const QString& error);
 [[nodiscard]] QString withoutPeriod(QString text);

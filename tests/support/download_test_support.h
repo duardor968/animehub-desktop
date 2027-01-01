@@ -309,8 +309,11 @@ public:
             const auto hangs = [&] {
                 return now->hangs && (now->only.isEmpty() || util::isInside(path, now->only));
             };
-            if (hangs() && QThread::currentThread() == qApp->thread()) {
-                ++now->window;
+            if (QThread::currentThread() == qApp->thread()) {
+                ++now->windowAll;
+                if (hangs()) {
+                    ++now->window;
+                }
             } else {
                 ++now->waiting;
                 while (hangs()) {
@@ -387,6 +390,10 @@ public:
         now_->answers.wakeAll();
         return now_->window;
     }
+    int takeWindowCalls() {
+        const QMutexLocker lock(&now_->mutex);
+        return std::exchange(now_->windowAll, 0);
+    }
 
     static void rows() {
         QTest::addColumn<QString>("instead");
@@ -402,6 +409,7 @@ private:
         bool hangs = false;
         QString only;
         int window = 0;
+        int windowAll = 0;
         int waiting = 0;
         QWaitCondition answers;
     };

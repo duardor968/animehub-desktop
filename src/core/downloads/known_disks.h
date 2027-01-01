@@ -198,11 +198,12 @@ private:
                                      QString* home = nullptr) const;
         [[nodiscard]] QString diskOf(const QString& folder, Seen& seen) const;
         [[nodiscard]] QList<Sight> sightsOf(const QStringList& files) const;
-        [[nodiscard]] std::optional<Sight> sightOf(const QString& folder) const;
+        [[nodiscard]] std::optional<Sight> sightOf(const QString& folder,
+                                                   Seen* seen = nullptr) const;
         // Whether `volume`, which is not a disk of `folder`, is one the person may have put there.
         // `at` is what exists of the folder.
         [[nodiscard]] bool isAnother(const platform::Volume& volume, const QString& folder,
-                                     const QString& at) const;
+                                     const QString& at, Seen& seen) const;
     };
 
     void load();
@@ -229,7 +230,7 @@ private:
     Known known_;
     QSet<QString> saved_;  // the rows the database has
     bool unsaved_ = false; // there is more to write
-    Seen seen_;            // since lookAgain()
+    mutable Seen seen_;    // since lookAgain()
     bool found_ = false;   // by requests(), for what runs now
     bool loaded_ = false;
     bool started_ = false;
@@ -239,6 +240,7 @@ private:
     bool looking_ = false;
     bool telling_ = false; // left() is on its way
     QTimer timer_;
+    library::DiskRequests::Patience patience_;
     library::DiskRequests requests_;
 };
 

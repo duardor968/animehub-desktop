@@ -1,5 +1,6 @@
 #include "app/anime_view.h"
 #include "app/backup_view.h"
+#include "app/display.h"
 #include "app/downloads_view.h"
 #include "app/library_model.h"
 #include "app/storage_view.h"
@@ -88,8 +89,14 @@ struct App {
         const auto say = [this](const QString& text) { said.append(text); };
         QObject::connect(&settings, &app::AppSettings::downloadDirectoryChanged, &library,
                          [this] { f.downloadsDir = settings.downloadDirectory(); });
-        QObject::connect(&settings, &app::AppSettings::downloadDirectoryChosen, &library,
-                         [this] { f.manager->useDisk(settings.downloadDirectory(), true); });
+        QObject::connect(&settings, &app::AppSettings::downloadDirectoryChosen, &library, [this] {
+            const auto folder = settings.downloadDirectory();
+            library.ask({.who = &library,
+                         .what = QStringLiteral("chosen folder"),
+                         .paths = {.folders = {folder}},
+                         .act = [this, folder] { f.manager->useDisk(folder, true); },
+                         .asked = true});
+        });
         QObject::connect(&downloads, &app::DownloadsView::message, &library, say);
         QObject::connect(f.manager.get(), &downloads::DownloadManager::taskCompleted, &library,
                          [this](qint64 id) {
@@ -1857,7 +1864,8 @@ private slots:
         }
     }
 
-    // Several that wait: the last one is told, and each can be given up; what is, stays in the bin.
+    // Several that wait: the last one is told with the count of others, and each can be given up;
+    // what is, stays in the bin.
     void anUndoThatWaitsCanBeGivenUp() {
         auto& undos = app_->library.undos();
         QStringList paths;
@@ -1868,15 +1876,29 @@ private slots:
         disk_->unplug(u"another disk"_s);
         QSignalSpy told(&undos, &library::WaitingUndos::lastChanged);
         app_->pages[kDandadan]->undo();
+        QCOMPARE(told.size(), 1);
+        QCOMPARE(undos.last()->count, 1);
+        const auto single =
+            app::display::undoWaits(undos.last()->why, undos.last()->text, undos.last()->count);
+        QVERIFY(single.contains(u"Se deshará al volver el suyo · "_s));
+        QVERIFY(!single.contains(u':'));
+        QVERIFY(!single.contains(u"más en espera"_s));
         app_->pages[kBebop]->undo();
-        QCOMPARE(told.size(), 1); // both say the same
-        undos.giveUpLast();       // that of Bebop
+        QCOMPARE(told.size(), 2); // count changed 1 -> 2 even with the same text
+        QCOMPARE(undos.last()->count, 2);
+        const auto several =
+            app::display::undoWaits(undos.last()->why, undos.last()->text, undos.last()->count);
+        QVERIFY(several.contains(u" · 1 más en espera"_s));
+        QVERIFY(!several.contains(u':'));
+        undos.giveUpLast(); // that of Bebop
+        QCOMPARE(told.size(), 3);
         QVERIFY(undos.last());
+        QCOMPARE(undos.last()->count, 1);
         disk_->plug();
         QTRY_VERIFY_WITH_TIMEOUT(isThere(kDandadan, 1), kDownloadTestTimeout);
         QTRY_VERIFY(!undos.last());
         undos.giveUpLast();
-        QCOMPARE(told.size(), 2);
+        QCOMPARE(told.size(), 4);
         QVERIFY(!QFile::exists(paths.first()));
         QVERIFY(QFile::exists(paths.last()));
     }
@@ -2445,7 +2467,340 @@ private slots:
         QCOMPARE(disk_->answer(), 0);
         QTRY_COMPARE_WITH_TIMEOUT(binned.size(), 1, kDownloadTestTimeout);
         QVERIFY(!QFile::exists(first));
+        QVERIFY(app_->keep.takeUntold().size() == 1);
+    }
+
+    // Even when a disk is awake (not hung), user clicks, queue transitions, rule turns and bin
+    // restores make zero volumeOf() calls on the UI thread.
+    void noUiThreadDiskCallsOnAwakeOperations() {
+        quiet();
+        auto& bebop = *app_->pages[kBebop];
+        auto& frieren = *app_->pages[kFrieren];
+        QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+        quiet();
+        disk_->takeWindowCalls();
+
+        bebop.play(1);
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        bebop.showFile(1);
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        bebop.openFolder();
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        bebop.trashFile(1);
+        QTRY_VERIFY(!isThere(kBebop, 1));
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        bebop.undo();
+        QTRY_VERIFY(isThere(kBebop, 1));
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+
+        // Trash watched + undo.
+        bebop.markWatched(1);
+        QTRY_COMPARE(bebop.episodes()->episode(1)->state, library::WatchState::Watched);
+        disk_->takeWindowCalls();
+        bebop.trashWatched();
+        QTRY_VERIFY(!isThere(kBebop, 1));
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        bebop.undo();
+        QTRY_VERIFY(isThere(kBebop, 1));
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+
+        // Descargas trashSeries + undo.
+        app_->downloads.trashSeries(kBebop);
+        QTRY_VERIFY(!isThere(kBebop, 1));
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        app_->downloads.undo();
+        QTRY_VERIFY(isThere(kBebop, 1));
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+
+        // Download start, pause, resume, finish, and leftover sweep.
+        f_.engine->setAutoHold(16, 64);
+        bebop.download(3);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kBebop, 3) &&
+                                     f_.taskFor(kBebop, 3)->state == TaskState::Downloading,
+                                 kDownloadTestTimeout);
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        const auto id = f_.taskFor(kBebop, 3)->id;
+        f_.manager->pause(id);
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        f_.engine->setAutoComplete(megaEncrypted());
+        f_.manager->resume(id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.engine->activeGids().size(), 1, kDownloadTestTimeout);
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        f_.engine->complete(f_.engine->activeGids().first(), megaEncrypted());
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kBebop, 3), kDownloadTestTimeout);
+        quiet();
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        f_.manager->sweepLeftovers();
+        idle();
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+
+        // KeepAhead mark -> bin -> undo.
+        frieren.markWatchedThrough(2);
+        QTRY_VERIFY_WITH_TIMEOUT(!isThere(kFrieren, 1) && isThere(kFrieren, 3),
+                                 kDownloadTestTimeout);
+        quiet();
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        frieren.undo();
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kFrieren, 1), kDownloadTestTimeout);
+        quiet();
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+
+        // Accepting another disk via useDisk.
+        disk_->unplug(u"another disk"_s);
+        app_->library.verifyFilesAsync();
+        QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(pathOf(kBebop, 1)), FileState::Replaced,
+                                  kDownloadTestTimeout);
+        quiet();
+        disk_->takeWindowCalls();
+        bebop.useDisk();
+        QTRY_COMPARE_WITH_TIMEOUT(volumes().size(), 2, kDownloadTestTimeout);
+        quiet();
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        disk_->plug();
+    }
+
+    // Every UI-thread path that previously called into KnownDisks synchronously stays off the UI
+    // thread while the disk sleeps: animeChanged (missGone), taskAdded (away), takeBack, kNoSpace,
+    // KnownDisks::learn (symlink), and KeepAhead newly-due works while waiting.
+    void sleepingDiskIsNeverTouchedOnUiThread() {
+        quiet();
+        // 1. animeChanged -> missGone.
+        {
+            const auto ep1 = pathOf(kFrieren, 1);
+            disk_->hang();
+            const auto answer = qScopeGuard([this] { disk_->answer(); });
+            QVERIFY(f_.library->clearEpisodeFile(kFrieren, 1));
+            app_->library.announce(kFrieren);
+            for (int turn = 0; turn < 4; ++turn) {
+                QCoreApplication::processEvents();
+            }
+            QCOMPARE(disk_->answer(), 0);
+            idle();
+            QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, ep1, QFileInfo(ep1).size()));
+            app_->library.announce(kFrieren);
+            idle();
+        }
+
+        // 2. taskAdded with away entry on hung disk while downloading to an awake disk.
+        {
+            const auto ep1 = pathOf(kFrieren, 1);
+            const auto original = f_.downloadsDir;
+            const auto awake_dir = f_.root->filePath(u"awake-b12"_s);
+            QVERIFY(QDir().mkpath(awake_dir));
+            disk_->unplug(u"an empty mount point"_s);
+            QVERIFY(f_.library->clearEpisodeFile(kFrieren, 1));
+            app_->library.announce(kFrieren);
+            QTRY_VERIFY_WITH_TIMEOUT(!app_->keep.memory(kFrieren).away.isEmpty(),
+                                     kDownloadTestTimeout);
+            disk_->plug();
+            idle();
+            f_.manager->setQueueRunning(false);
+            f_.downloadsDir = awake_dir;
+            app_->settings.setDownloadDirectory(awake_dir);
+            idle();
+            disk_->hang(disk_->place());
+            const auto answer = qScopeGuard([this] { disk_->answer(); });
+            app_->pages[kFrieren]->download(1);
+            QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kFrieren, 1).has_value(), kDownloadTestTimeout);
+            for (int turn = 0; turn < 4; ++turn) {
+                QCoreApplication::processEvents();
+            }
+            QCOMPARE(disk_->answer(), 0);
+            idle();
+            f_.manager->cancelSeries(kFrieren);
+            f_.downloadsDir = original;
+            app_->settings.setDownloadDirectory(original);
+            f_.manager->setQueueRunning(true);
+            QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, ep1, QFileInfo(ep1).size()));
+            app_->library.announce(kFrieren);
+            idle();
+        }
+
+        // 3. takeBack on a sleeping disk.
+        {
+            f_.manager->setQueueRunning(false);
+            app_->pages[kFrieren]->markWatched(1);
+            QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kFrieren, 3).has_value(), kDownloadTestTimeout);
+            idle();
+            disk_->hang();
+            const auto answer = qScopeGuard([this] { disk_->answer(); });
+            app_->pages[kFrieren]->undo();
+            for (int turn = 0; turn < 4; ++turn) {
+                QCoreApplication::processEvents();
+            }
+            QCOMPARE(disk_->answer(), 0);
+            QTRY_VERIFY_WITH_TIMEOUT(!f_.taskFor(kFrieren, 3).has_value(), kDownloadTestTimeout);
+            f_.manager->setQueueRunning(true);
+            idle();
+        }
+
+        // 4. transferFailed(kNoSpace) on a sleeping disk (with a discarded partial on it).
+        {
+            qint64 free_bytes = 1024LL * 1024 * 1024;
+            f_.freeSpace = [&free_bytes](const QString&) { return free_bytes; };
+            restartApp();
+            quiet();
+            f_.engine->setAutoHold(16, 64);
+            QVERIFY(f_.enqueueMany(kDandadan, {2}));
+            QTRY_VERIFY_WITH_TIMEOUT(f_.engine->activeGids().size() == 1, kDownloadTestTimeout);
+            f_.manager->removeAll({f_.taskFor(kDandadan, 2)->id}); // leaves a discarded partial
+            QVERIFY(f_.enqueueMany(kBebop, {3}));
+            QTRY_VERIFY_WITH_TIMEOUT(f_.engine->activeGids().size() == 1, kDownloadTestTimeout);
+            const auto gid = f_.engine->activeGids().first();
+            idle();
+            free_bytes = 0;
+            disk_->hang();
+            const auto answer = qScopeGuard([this] { disk_->answer(); });
+            f_.engine->fail(gid, 9, u"not enough space"_s);
+            QTRY_VERIFY_WITH_TIMEOUT(disk_->waiting() > 0, kDownloadTestTimeout);
+            QCOMPARE(disk_->answer(), 0);
+            QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kBebop, 3)->state, TaskState::Failed,
+                                      kDownloadTestTimeout);
+            QCOMPARE(f_.taskFor(kBebop, 3)->issue, TaskIssue::NoSpace);
+            f_.freeSpace = {};
+            f_.manager->removeAll({f_.taskFor(kBebop, 3)->id});
+            restartApp();
+            quiet();
+        }
+
+        // 5. KnownDisks::learn() on a symlink pointing to a sleeping disk.
+        {
+            const auto local_dir = f_.root->filePath(u"links"_s);
+            QVERIFY(QDir().mkpath(local_dir));
+            const auto link = local_dir + u"/frieren1.mp4"_s;
+            const auto target = pathOf(kFrieren, 1);
+            std::error_code ec;
+            std::filesystem::create_symlink(target.toStdString(), link.toStdString(), ec);
+            if (!ec) {
+                disk_->hang();
+                const auto answer = qScopeGuard([this] { disk_->answer(); });
+                f_.manager->disks().learn({link});
+                QTRY_VERIFY(disk_->waiting() > 0);
+                QCOMPARE(disk_->answer(), 0);
+                idle();
+            }
+        }
+
+        // 6. KeepAhead: newly-due work added while another waits is not pulled in unqueried.
+        {
+            QVERIFY(app_->keep.setRule(kBebop, {.episodes = 3}));
+            quiet();
+            disk_->hang();
+            const auto answer = qScopeGuard([this] { disk_->answer(); });
+            QVERIFY(app_->library.markWatched(kFrieren, 1));
+            QTRY_VERIFY(disk_->waiting() > 0);
+            QVERIFY(app_->library.markWatched(kBebop, 1));
+            for (int turn = 0; turn < 4; ++turn) {
+                QCoreApplication::processEvents();
+            }
+            QCOMPARE(disk_->answer(), 0);
+            QTRY_VERIFY_WITH_TIMEOUT(isThere(kFrieren, 3) && isThere(kBebop, 4),
+                                     kDownloadTestTimeout);
+        }
+    }
+
+    // Navigating away from an openFolder() or cancelling a retrying WaitingUndo clears awaited().
+    void staleOrCancelledWaitingRequestsClearIndicator() {
+        quiet();
+        QSignalSpy awaited(&f_.manager->disks().requests(), &library::DiskRequests::awaited);
+        // 1. AnimeView::openFolder() cancelled on open(other).
+        {
+            disk_->hang();
+            const auto answer = qScopeGuard([this] { disk_->answer(); });
+            app_->pages[kBebop]->openFolder();
+            QTRY_VERIFY(!awaited.isEmpty() && awaited.last().first().toBool());
+            app_->pages[kBebop]->open(kDandadan);
+            QTRY_VERIFY(!awaited.last().first().toBool());
+            QCOMPARE(disk_->answer(), 0);
+            idle();
+            QVERIFY(app_->shown.isEmpty());
+        }
+        // 2. WaitingUndos::tryLast() cancelled by giveUpLast().
+        {
+            app_->pages[kDandadan]->trashFile(1);
+            QTRY_VERIFY(!isThere(kDandadan, 1));
+            disk_->unplug(u"an empty mount point"_s);
+            app_->pages[kDandadan]->undo();
+            QVERIFY(app_->library.undos().last());
+            awaited.clear();
+            disk_->hang();
+            const auto answer = qScopeGuard([this] { disk_->answer(); });
+            app_->library.undos().tryLast();
+            QTRY_VERIFY(!awaited.isEmpty() && awaited.last().first().toBool());
+            app_->library.undos().giveUpLast();
+            QTRY_VERIFY(!awaited.last().first().toBool());
+            QCOMPARE(disk_->answer(), 0);
+            idle();
+            disk_->plug();
+        }
+    }
+
+    // Cross-view undo: once another view takes lastChange (forgetUndo()), a delayed KeepAhead
+    // mark look does not clobber it with a stale undoable(), and sends the binned episodes apart.
+    void delayedRuleDoesNotClobberAnotherViewsUndo() {
+        QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+        quiet();
+        const auto first = pathOf(kFrieren, 1);
+        auto& page = *app_->pages[kFrieren];
+        QSignalSpy undoable(&page, &app::AnimeView::undoable);
+        QSignalSpy binned(&app_->keep, &downloads::KeepAhead::binned);
+        disk_->hang();
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        page.markWatchedThrough(2);
+        QCOMPARE(undoable.size(), 1);
+        QTRY_VERIFY(disk_->waiting() > 0);
+        page.forgetUndo(); // simulating DownloadsView/UpNextView taking window.lastChange
+        QCOMPARE(disk_->answer(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(binned.size(), 1, kDownloadTestTimeout);
+        QCOMPARE(undoable.size(), 1); // never re-emitted over the newer view's undo
+        QVERIFY(!QFile::exists(first));
         QCOMPARE(app_->keep.takeUntold().size(), 1);
+    }
+
+    // KeepAhead::disksChanged() retries a work whose disksOf(slug) changes while waiting.
+    void ruleRetriesWhenDisksChangeWhileWaiting() {
+        quiet();
+        f_.manager->setQueueRunning(false);
+        const auto other = f_.root->filePath(u"Other"_s);
+        QVERIFY(QDir().mkpath(other));
+        disk_->hang(disk_->place());
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        QVERIFY(app_->library.markWatched(kFrieren, 1));
+        emit f_.manager->disks().changed();
+        QTRY_VERIFY(disk_->waiting() > 0);
+        // Change download directory while waiting so disksOf(kFrieren) drifts.
+        f_.downloadsDir = other;
+        app_->settings.setDownloadDirectory(other);
+        QCOMPARE(disk_->answer(), 0);
+        f_.manager->setQueueRunning(true);
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kFrieren, 3), kDownloadTestTimeout);
+    }
+
+    // A delayed waiting undo whose video is already back on disk says nothing (no bogus "Deshecho",
+    // no missing-in-bin error, and no stray undoDeclined that would hide an unrelated toast).
+    void delayedUndoAlreadyBackSaysNothing() {
+        auto& undos = app_->library.undos();
+        QSignalSpy undone(&undos, &library::WaitingUndos::undone);
+        auto& page = *app_->pages[kBebop];
+        QSignalSpy declined(&page, &app::AnimeView::undoDeclined);
+        const auto path = pathOf(kBebop, 1);
+        page.trashFile(1);
+        QTRY_VERIFY(!QFile::exists(path));
+        disk_->unplug(u"an empty mount point"_s);
+        page.undo();
+        QVERIFY(undos.last());
+        // Plug back while hung, put the video back in place & DB before lookAgain answers.
+        disk_->hang();
+        disk_->plug();
+        FakeTransferEngine::writeBytes(path, "video");
+        QVERIFY(f_.library->setEpisodeFile(kBebop, 1, path, 5));
+        app_->said.clear();
+        QCOMPARE(disk_->answer(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!undos.last(), kDownloadTestTimeout);
+        idle();
+        QCOMPARE(undone.size(), 0);
+        QCOMPARE(declined.size(), 0);
+        QCOMPARE(app_->said, QStringList{});
     }
 
     // Each disk the rule asks is awake by then: that of a video, that of one it sent to the bin,
@@ -2787,10 +3142,11 @@ private slots:
                     QCOMPARE(disk_->answer(), 0);
                     asleep = false;
                     done.append(u"wake"_s);
+                    idle();
                 }
                 if (!decoys) {
                     // Both are folders of one disk here: what is being written would follow.
-                    util::pool().waitForDone();
+                    idle();
                     kept = now();
                     const auto instead =
                         QStringList{u"another disk"_s, u"an empty mount point"_s, u"nothing"_s}.at(

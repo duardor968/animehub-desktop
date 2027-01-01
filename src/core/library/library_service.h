@@ -200,8 +200,10 @@ public:
     // other, and the bin has to hold all of them at once.
     using Numbers = std::pair<QString, QList<double>>; // of a work
     QList<Stored<Trashed>> trashFiles(const QList<Numbers>& works);
-    // Brings trashed files back to their episodes; says how many came back.
-    Stored<int> restore(const QString& slug, const QList<TrashedFile>& files);
+    // Brings trashed files back to their episodes; says how many came back (those already on disk
+    // in the library included, counted in `already` if given).
+    Stored<int> restore(const QString& slug, const QList<TrashedFile>& files,
+                        int* already = nullptr);
 
     // Refreshes metadata and episodes from the API, and the franchises a followed anime grows
     // into. What came out since it is followed (ChangeLog::Since) is told; the rest, stored.
@@ -293,6 +295,8 @@ public:
     // Does something once the disks it needs answer, so that the window does not wait for them:
     // DiskRequests::ask. At once when nobody knows the disks.
     bool ask(DiskRequests::Request request);
+    // Forgets one that waits: DiskRequests::cancel.
+    void cancel(const QObject* who, const QString& what);
     // What brings files back from the bin.
     [[nodiscard]] WaitingUndos& undos() {
         return undos_;
@@ -411,8 +415,6 @@ private:
     // Whether it is another answer than before.
     bool setAbsent(const FileStates& absent);
     void forgetAbsence(const QString& path);
-    // stateOf() for what is about to move the file.
-    [[nodiscard]] FileState stateNow(const QString& path) const;
     Stored<Trashed> trash(const QString& slug,
                           const std::function<bool(const EpisodeRecord&)>& chosen,
                           bool skip_shared = false);

@@ -33,6 +33,7 @@ public:
     struct Waiting {
         QString text;
         FileState why = FileState::Away;
+        int count = 1;
 
         bool operator==(const Waiting&) const = default;
     };

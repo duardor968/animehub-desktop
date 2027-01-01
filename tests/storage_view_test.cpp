@@ -464,6 +464,53 @@ private slots:
         QVERIFY(!page.view->busy());
     }
 
+    // Undoing a cleanup whose video is already back in the library says nothing.
+    void undoAlreadyBackSaysNothing() {
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 1, 1));
+        const auto a1 = fixture.keep(kA, 1);
+        page.show();
+        QSignalSpy undoable(page.view.get(), &StorageView::undoable);
+        page.view->cleanAll();
+        page.view->confirm();
+        QVERIFY(undoable.wait());
+        QVERIFY(!QFile::exists(a1));
+
+        // Put the video back on disk and in the library before undoing.
+        fixture.keep(kA, 1);
+        QSignalSpy said(page.view.get(), &StorageView::message);
+        page.view->undo();
+        QTRY_VERIFY(!page.view->busy());
+        QTest::qWait(50);
+        QCOMPARE(said.size(), 0);
+        QVERIFY(QFile::exists(a1));
+    }
+
+    // When some files stayed on disk, the toast says so, while the stored undo summary keeps only
+    // what went to the bin (so a waiting-undo notice never nests a kept-files clause).
+    void undoSummaryOmitsKeptClause() {
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 2, 2));
+        const auto a1 = fixture.keep(kA, 1);
+        const auto a2 = fixture.keep(kA, 2);
+        fixture.open_files = {a2};
+        page.show();
+        QSignalSpy undoable(page.view.get(), &StorageView::undoable);
+        page.view->cleanAll();
+        page.view->confirm();
+        QVERIFY(undoable.wait());
+        QVERIFY(!QFile::exists(a1));
+        QVERIFY(QFile::exists(a2));
+        const auto toast = undoable.first().first().toString();
+        QVERIFY(toast.contains(QStringLiteral("Se quedan en disco")));
+        QVERIFY(!page.view->undoText().contains(QStringLiteral("Se quedan")));
+        QVERIFY(!page.view->undoText().contains(u':'));
+        QCOMPARE(page.view->undoText(),
+                 QStringLiteral("1 episodio en la Papelera · ") + app::display::bytes(1000));
+    }
+
     // Each cleanup keeps its undo, the last one first; and why the bin did not take a file is said.
     void undoesEachCleanup() {
         Page page;

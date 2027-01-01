@@ -2911,48 +2911,67 @@ void DownloadsView::trashNow(const QList<qint64>& ids) {
         }
         return;
     }
+    const auto summary = binned.isEmpty()
+                             ? removedText(rows)
+                             : count(moved, QStringLiteral("1 episodio movido a la Papelera"),
+                                     QStringLiteral("%1 episodios movidos a la Papelera")) +
+                                   QStringLiteral(" · ") + display::bytes(bytes);
     const auto text =
-        (binned.isEmpty() ? removedText(rows)
-                          : count(moved, QStringLiteral("1 episodio movido a la Papelera"),
-                                  QStringLiteral("%1 episodios movidos a la Papelera")) +
-                                QStringLiteral(" · ") + display::bytes(bytes)) +
-        (why.isEmpty() ? QString() : QStringLiteral(". ") + why.join(QLatin1Char(' ')));
+        summary + (why.isEmpty() ? QString() : QStringLiteral(". ") + why.join(QLatin1Char(' ')));
     QList<library::TrashedFile> gone;
     for (const auto& [slug, files] : std::as_const(binned)) {
         gone += files;
     }
-    undo_ = [this, text, rows, gone = std::move(gone), binned = std::move(binned)] {
-        bringBack(text, gone, [this, rows, binned] {
+    undo_ = [this, summary, rows, gone = std::move(gone), binned = std::move(binned)] {
+        bringBack(summary, gone, [this, rows, binned](bool late) {
             qsizetype missing = 0;
+            int restored_total = 0;
+            int already_total = 0;
             QStringList refused; // still in the bin
             QString problem;
             for (const auto& [slug, files] : binned) {
-                const auto restored = library_.restore(slug, files);
+                int already = 0;
+                const auto restored = library_.restore(slug, files, &already);
                 if (!restored) {
                     problem = display::storageError(restored.error().message);
                     refused.append(slug);
                     continue;
                 }
+                restored_total += *restored;
+                already_total += already;
                 missing += library::filesIn(files) - *restored;
             }
             lookAgain();
             auto listed = rows;
             listed.removeIf([&refused](const Task& task) { return refused.contains(task.slug); });
-            manager_.putBack(listed);
+            const int put_back = manager_.putBack(listed);
             if (!problem.isEmpty()) {
                 emit message(QStringLiteral("No se pudo guardar el cambio: ") + problem, true);
                 return false;
             }
-            return sayMissingInBin(missing);
+            if (!sayMissingInBin(missing)) {
+                return false;
+            }
+            if (restored_total == already_total && put_back == 0) {
+                if (!late) {
+                    emit undoDeclined();
+                }
+                return false;
+            }
+            return true;
         });
     };
     emit undoable(text);
 }
 
 void DownloadsView::bringBack(const QString& text, const QList<library::TrashedFile>& files,
-                              std::function<bool()> back) {
-    library_.undos().bringBack(
-        {.who = this, .text = text, .files = library::pathsOf(files), .back = std::move(back)});
+                              std::function<bool(bool late)> back) {
+    const auto late = std::make_shared<bool>(false);
+    library_.undos().bringBack({.who = this,
+                                .text = text,
+                                .files = library::pathsOf(files),
+                                .back = [late, back = std::move(back)] { return back(*late); }});
+    *late = true;
 }
 
 bool DownloadsView::sayMissingInBin(qsizetype missing) {
@@ -3015,11 +3034,14 @@ void DownloadsView::tellBinned() {
         for (const auto& binned : told) {
             files += binned.files;
         }
-        bringBack(text, files, [this, told] {
+        bringBack(text, files, [this, told](bool late) {
             qsizetype missing = 0;
+            int restored_total = 0;
+            int already_total = 0;
             bool whole = true;
             for (const auto& binned : told) {
-                const auto restored = keep_ahead_->bringBack(binned);
+                int already = 0;
+                const auto restored = keep_ahead_->bringBack(binned, true, &already);
                 if (!restored) {
                     emit message(QStringLiteral("No se pudo guardar el cambio: ") +
                                      display::storageError(restored.error().message),
@@ -3027,10 +3049,21 @@ void DownloadsView::tellBinned() {
                     whole = false;
                     continue;
                 }
+                restored_total += *restored;
+                already_total += already;
                 missing += library::filesIn(binned.files) - *restored;
             }
             lookAgain();
-            return sayMissingInBin(missing) && whole;
+            if (!sayMissingInBin(missing) || !whole) {
+                return false;
+            }
+            if (restored_total == already_total) {
+                if (!late) {
+                    emit undoDeclined();
+                }
+                return false;
+            }
+            return true;
         });
     };
     emit undoable(text);

@@ -39,15 +39,15 @@ using FileStates = QHash<QString, FileState>; // by path, without those that are
 // Who knows the disks (downloads::whereabouts()).
 struct Whereabouts {
     using Ask = std::function<FileState(const QString& path)>;
-    Ask of;  // looked at now, or a moment ago for what `ask` runs
-    Ask now; // for what is about to change the file
+    Ask of; // looked at now, or a moment ago for what `ask` runs
     // The same for a round of files, on one other thread: what is known now goes with it.
     std::function<Ask()> asker;
     // Gives `then` the state of those of `paths` that are not Here, looked for off the
     // interface's thread. False when it cannot tell yet: KnownDisks::changed() says when.
     std::function<bool(const QStringList& paths, std::function<void(const FileStates&)> then)> find;
-    // DiskRequests::ask.
+    // DiskRequests::ask / DiskRequests::cancel.
     std::function<bool(DiskRequests::Request request)> ask;
+    std::function<void(const QObject* who, const QString& what)> cancel;
 };
 
 } // namespace animehub::library

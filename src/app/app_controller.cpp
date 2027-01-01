@@ -1476,7 +1476,7 @@ void AppController::openDownloadFolder() {
 
 QString AppController::undoWaiting() const {
     const auto last = library_->undos().last();
-    return last ? display::undoWaits(last->why, last->text) : QString();
+    return last ? display::undoWaits(last->why, last->text, last->count) : QString();
 }
 
 void AppController::tryUndoWaiting() {

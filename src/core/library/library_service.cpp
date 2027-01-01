@@ -646,7 +646,7 @@ Stored<Trashed> LibraryService::trash(const QString& slug, const NameSakes& name
                 continue;
             const QFileInfo file(location.path);
             // Only what is there on its own disk goes, and only what was deleted is forgotten.
-            const auto state = stateNow(location.path);
+            const auto state = stateOf(location.path);
             if (state != FileState::Here && state != FileState::Deleted) {
                 if (state != FileState::Lost) {
                     ++trashed.failed;
@@ -726,10 +726,6 @@ FileState LibraryService::stateOf(const QString& path) const {
     return whereabouts_.of ? whereabouts_.of(path) : onAnyDisk(path);
 }
 
-FileState LibraryService::stateNow(const QString& path) const {
-    return whereabouts_.now ? whereabouts_.now(path) : stateOf(path);
-}
-
 bool LibraryService::ask(DiskRequests::Request request) {
     if (whereabouts_.ask) {
         return whereabouts_.ask(std::move(request));
@@ -740,18 +736,29 @@ bool LibraryService::ask(DiskRequests::Request request) {
     return true;
 }
 
+void LibraryService::cancel(const QObject* who, const QString& what) {
+    if (whereabouts_.cancel) {
+        whereabouts_.cancel(who, what);
+    }
+}
+
 Whereabouts::Ask LibraryService::asker() const {
     return whereabouts_.asker ? whereabouts_.asker() : onAnyDisk;
 }
 
-Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile>& files) {
+Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile>& files,
+                                    int* already) {
+    if (already) {
+        *already = 0;
+    }
     if (std::ranges::any_of(
-            files, [this](const TrashedFile& file) { return isAway(stateNow(file.path)); })) {
+            files, [this](const TrashedFile& file) { return isAway(stateOf(file.path)); })) {
         // They would come back to whatever has the place of their disk.
         return std::unexpected(
             storage::StorageError{QStringLiteral("the disk of the files is not there")});
     }
     int restored = 0;
+    int already_back = 0;
     QSet<QString> restored_paths;
     std::optional<storage::StorageError> error;
     for (const auto& file : files) {
@@ -760,8 +767,9 @@ Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile
             QDir().mkpath(QFileInfo(file.path).absolutePath());
             if (!disk_.restoreFromTrash(file.trashPath, file.path)) {
                 const auto known = repository_.storedFile(file.path);
-                if (known && *known && stateNow(file.path) == FileState::Here) {
+                if (known && *known && stateOf(file.path) == FileState::Here) {
                     restored_paths.insert(file.path); // it is back already, by another way
+                    ++already_back;
                     ++restored;
                 }
                 continue;
@@ -776,7 +784,10 @@ Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile
             break;
         }
     }
-    if (restored > 0) {
+    if (already) {
+        *already = already_back;
+    }
+    if (restored > already_back) {
         emit animeChanged(slug);
     }
     if (error) {

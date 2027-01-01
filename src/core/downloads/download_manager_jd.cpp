@@ -211,7 +211,10 @@ void DownloadManager::dropStaging(qint64 id) {
 }
 
 void DownloadManager::submitJd(qint64 id, const QList<api::ResolvedLink>& links) {
-    onceItsDiskAnswers(id, u"hand over"_s, [this, id, links] { handOver(id, links); });
+    const auto& destination = tasks_[id].engineDestination;
+    onceItsDiskAnswers(
+        id, u"hand over"_s, [this, id, links] { handOver(id, links); },
+        destination.isEmpty() ? QStringList{} : QStringList{destination});
 }
 
 void DownloadManager::handOver(qint64 id, const QList<api::ResolvedLink>& links) {

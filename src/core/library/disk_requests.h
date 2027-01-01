@@ -28,6 +28,9 @@ public:
         QStringList files;
         QStringList folders;
 
+        [[nodiscard]] bool empty() const {
+            return files.isEmpty() && folders.isEmpty();
+        }
         bool operator==(const Paths&) const = default;
     };
     // Runs what it is given with what a look found, for nobody to ask the disks again; false when
@@ -67,6 +70,10 @@ public:
     // Whether it is done, in this same turn, or there was nothing to do; else, it waits.
     bool ask(Request request);
     [[nodiscard]] bool waits(const QObject* who, const QString& what) const;
+    // Whether none of `paths`'s folders already has an unanswered look in flight.
+    [[nodiscard]] bool patient(const Paths& paths) const;
+    // Drops any waiting request of `who` with name `what`, updating awaited().
+    void cancel(const QObject* who, const QString& what);
     // Nothing of what waits is done: AnimeHub closes.
     void drop();
 
@@ -92,7 +99,6 @@ private:
     void look(Waiting& waiting);
     void answer(const std::shared_ptr<Round>& round);
     static void run(const Request& request, const Found& found);
-    [[nodiscard]] bool patient(const Paths& paths) const;
     // Once one has left: the next of its line has its turn, and the person is told.
     void settle();
     void tell();

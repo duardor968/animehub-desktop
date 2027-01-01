@@ -560,10 +560,10 @@ void StorageView::finished(const library::Cleanup& result) {
         }
         return;
     }
+    const auto summary = inBin(result.count, result.bytes);
     const auto stays = staying(result.kept);
-    const auto text = inBin(result.count, result.bytes) +
-                      (stays.isEmpty() ? QString() : QStringLiteral(". ") + stays);
-    keepUndo(text, result.files);
+    const auto text = summary + (stays.isEmpty() ? QString() : QStringLiteral(". ") + stays);
+    keepUndo(summary, result.files);
     emit undoable(text);
 }
 

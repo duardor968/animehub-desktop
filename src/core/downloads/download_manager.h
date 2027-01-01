@@ -469,6 +469,8 @@ private:
     // Whether the disk of `folder` is getting the `missing` bytes from partial files that only
     // wait for an undo: the oldest go first, and none when all of them would not be enough.
     bool makeRoom(const QString& folder, qint64 missing);
+    // Folders of discarded partials that may share a disk with `folder`.
+    [[nodiscard]] QStringList discardedOn(const QString& folder) const;
     // The free bytes the task's transfer into `partial` needs, with room to decrypt what MEGA
     // sends.
     [[nodiscard]] static qint64 neededSpace(const QString& partial, qint64 size);
@@ -479,7 +481,7 @@ private:
     // The folder under `directory` for the series' new episodes.
     [[nodiscard]] std::expected<QString, QString>
     folderFor(const QString& slug, const QString& title, const QString& directory);
-    void removeLeftovers(const QList<Leftover>& found);
+    void removeLeftovers(const QString& directory, const QList<Leftover>& found);
     [[nodiscard]] bool isCurrent(qint64 id, quint64 generation, TaskState state) const;
     // Tasks holding one of the `maxConcurrent` slots of their kind: native ones looking for
     // their file, transferring or being checked; for JDownloader, the ones being handed over.
@@ -579,8 +581,8 @@ private:
     QList<std::function<void()>> room_askers_;
     bool reading_room_ = false;
     KnownDisks disks_;
-    // The disks of the queue as it was left that have not answered yet, by KnownDisks::placeOf():
-    // nothing of them starts until then.
+    // The folders of the queue as it was left whose disks have not answered yet: nothing of them
+    // starts until then.
     QSet<QString> unsettled_;
     QNetworkAccessManager jd_network_;
     bool started_ = false;

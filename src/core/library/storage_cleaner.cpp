@@ -258,38 +258,58 @@ void StorageCleaner::restore(const QList<CleanedFile>& files) {
 }
 
 void StorageCleaner::restoreNext() {
+    enum class Outcome { Moved, Already, Missing, Away };
     auto& job = *job_;
     while (job.next < job.files.size() && job.error.isEmpty() && !job.stopped) {
         const auto cleaned = job.files.at(job.next++);
         const auto back = offThread(
             this,
-            [ask = library_.asker(), file = cleaned.file,
-             disk = library_.disk()]() -> std::optional<bool> {
+            [ask = library_.asker(), file = cleaned.file, disk = library_.disk()]() -> Outcome {
                 if (isAway(ask(file.path))) {
-                    return std::nullopt; // it would come back to whatever has its disk's place
+                    return Outcome::Away; // it would come back to whatever has its disk's place
                 }
                 // Its folder may have gone with its last file. A newer file in its place stays.
-                return !QFileInfo::exists(file.path) &&
-                       QDir().mkpath(QFileInfo(file.path).absolutePath()) &&
-                       disk.restoreFromTrash(file.trashPath, file.path);
+                if (QFileInfo::exists(file.path)) {
+                    return Outcome::Already;
+                }
+                return QDir().mkpath(QFileInfo(file.path).absolutePath()) &&
+                               disk.restoreFromTrash(file.trashPath, file.path)
+                           ? Outcome::Moved
+                           : Outcome::Missing;
             },
-            [this, cleaned](std::optional<bool> back) {
-                if (!back) {
+            [this, cleaned](Outcome outcome) {
+                if (outcome == Outcome::Away) {
                     --job_->next;
                     job_->stopped = true;
                     restoreNext();
                     return;
                 }
-                if (*back) {
+                if (outcome == Outcome::Moved) {
                     follow(cleaned.slug);
+                    noteRestored(cleaned, true);
+                } else if (outcome == Outcome::Already) {
+                    const auto known = library_.repository().storedFile(cleaned.file.path);
+                    if (!known || !*known) {
+                        noteRestored(cleaned, false);
+                    }
+                } else {
+                    noteRestored(cleaned, false);
                 }
-                noteRestored(cleaned, *back);
                 emit progress(static_cast<int>(job_->next), static_cast<int>(job_->files.size()));
                 restoreNext();
             });
         job.settle = [this, cleaned, back] {
-            if (answersNow(back) && back.get()) {
-                noteRestored(cleaned, *back.get());
+            if (answersNow(back)) {
+                if (const auto outcome = back.get(); outcome == Outcome::Moved) {
+                    noteRestored(cleaned, true);
+                } else if (outcome == Outcome::Already) {
+                    const auto known = library_.repository().storedFile(cleaned.file.path);
+                    if (!known || !*known) {
+                        noteRestored(cleaned, false);
+                    }
+                } else if (outcome == Outcome::Missing) {
+                    noteRestored(cleaned, false);
+                }
             }
         };
         return;

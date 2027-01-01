@@ -568,6 +568,8 @@ ApplicationWindow {
     property int lastLayers: 0
     onModalLayersChanged: lastLayers = Math.min(lastLayers, modalLayers)
     function changed(model, text) {
+        if (lastChange && lastChange.model !== model && typeof lastChange.model.forgetUndo === "function")
+            lastChange.model.forgetUndo()
         lastChange = { model: model, text: text }
         lastLayers = modalLayers
     }
@@ -586,6 +588,8 @@ ApplicationWindow {
     }
     // Nothing before it is taken back any more.
     function doneForGood() {
+        if (lastChange && typeof lastChange.model.forgetUndo === "function")
+            lastChange.model.forgetUndo()
         lastChange = null
         withdraw()
     }
@@ -610,9 +614,9 @@ ApplicationWindow {
     // the last change: until it is done, or given up.
     function sayUndoWaiting() {
         const text = app.undoWaiting
-        if (text !== "" && !toast.shown)
+        if (text !== "" && (!toast.shown || (toast.staying && toast.actionText !== "" && toast.text !== text)))
             toast.stay(text, true, "Cancelar", () => app.giveUpUndoWaiting())
-        else if (toast.staying && toast.actionText !== "" && toast.text !== text)
+        else if (toast.staying && toast.actionText !== "" && text === "")
             toast.hide()
     }
     Connections {

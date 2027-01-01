@@ -451,6 +451,7 @@ signals:
     void totalChanged();
     void message(const QString& text, bool problem);
     void undoable(const QString& text);
+    void undoDeclined();
     // A problem asked for JDownloader's setup.
     void jdownloaderRequested();
     void offerChanged();
@@ -562,9 +563,9 @@ private:
     // Where a file of the library is, as the library found it last: no disk is read here.
     [[nodiscard]] library::FileState stateOf(const QString& path) const;
     void useDisk(const QStringList& files, const QStringList& targets);
-    // WaitingUndos::bringBack of `files`.
+    // WaitingUndos::bringBack of `files`; `late` is true when it ran after its disk answered later.
     void bringBack(const QString& text, const QList<library::TrashedFile>& files,
-                   std::function<bool()> back);
+                   std::function<bool(bool late)> back);
     void trashNow(const QList<qint64>& ids);
     // Everything is told again, as the library has it now.
     void lookAgain();

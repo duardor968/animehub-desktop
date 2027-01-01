@@ -45,7 +45,7 @@ bool DiskRequests::ask(Request request) {
     connect(request.who, &QObject::destroyed, this, &DiskRequests::settle, Qt::UniqueConnection);
     Waiting waiting{.id = ++last_id_, .request = std::move(request)};
     waiting.since.start();
-    if (!in_line && known_(waiting.request.paths)) {
+    if (!in_line && (waiting.request.paths.empty() || known_(waiting.request.paths))) {
         settle(); // it may have taken the place of one that waited
         run(waiting.request, [](const auto& act) {
             if (act) {
@@ -68,9 +68,13 @@ bool DiskRequests::ask(Request request) {
             const bool answered = patience_(waiting.round->answered, left);
             spent_ += std::max(std::chrono::nanoseconds(1), waited.durationElapsed());
             if (answered) {
-                settle(); // as above
-                run(waiting.request, waiting.round->found);
-                return true;
+                if (waiting.round->found({})) {
+                    settle(); // as above
+                    run(waiting.request, waiting.round->found);
+                    return true;
+                }
+                waiting.round.reset();
+                look(waiting);
             }
         }
     }
@@ -83,6 +87,14 @@ bool DiskRequests::waits(const QObject* who, const QString& what) const {
     return std::ranges::any_of(waiting_, [&](const Waiting& waiting) {
         return waiting.request.who == who && waiting.request.what == what;
     });
+}
+
+void DiskRequests::cancel(const QObject* who, const QString& what) {
+    if (waiting_.removeIf([&](const Waiting& waiting) {
+            return waiting.request.who == who && waiting.request.what == what;
+        }) > 0) {
+        settle();
+    }
 }
 
 void DiskRequests::drop() {
@@ -105,16 +117,20 @@ void DiskRequests::look(Waiting& waiting) {
         const auto round = weak.lock();
         return !round || round->done.load(std::memory_order_acquire);
     });
-    for (const auto& weak : std::as_const(rounds_)) {
-        if (const auto round = weak.lock(); round && round->paths == waiting.request.paths &&
-                                            !round->done.load(std::memory_order_acquire)) {
-            waiting.round = round;
-            return;
+    if (!waiting.request.paths.empty()) {
+        for (const auto& weak : std::as_const(rounds_)) {
+            if (const auto round = weak.lock(); round && round->paths == waiting.request.paths &&
+                                                !round->done.load(std::memory_order_acquire)) {
+                waiting.round = round;
+                return;
+            }
         }
     }
     waiting.round = std::make_shared<Round>();
     waiting.round->paths = waiting.request.paths;
-    rounds_.append(waiting.round);
+    if (!waiting.request.paths.empty()) {
+        rounds_.append(waiting.round);
+    }
     util::inPool(
         this,
         [round = waiting.round, look = look_at_(waiting.request.paths)] {
@@ -184,9 +200,11 @@ void DiskRequests::settle() {
 }
 
 void DiskRequests::tell() {
-    const auto first = std::ranges::find_if(
-        waiting_, [](const Waiting& waiting) { return waiting.request.asked; });
+    const auto first = std::ranges::find_if(waiting_, [](const Waiting& waiting) {
+        return waiting.request.asked && (!waiting.request.stands || waiting.request.stands());
+    });
     if (first == waiting_.end()) {
+        said_timer_.stop();
         if (std::exchange(said_, false)) {
             emit awaited(false);
         }
