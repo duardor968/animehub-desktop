@@ -44,11 +44,13 @@ StackView {
     onDepthChanged: if (depth <= 1) externalEntry = false
 
     // Back to the catalog itself, from any anime opened in it.
-    function home() {
+    function home(immediate = false) {
         externalEntry = false
         if (depth > 1) {
-            const hadFocus = currentItem !== null && currentItem.activeFocus
-            pop(null)
+            const hadFocus = stack.activeFocus
+            pop(null, immediate ? StackView.Immediate : StackView.PopTransition)
+            if (immediate && currentItem)
+                currentItem.opacity = 1
             if (hadFocus && ApplicationWindow.window && !ApplicationWindow.window.travelling)
                 ApplicationWindow.window.takeKeyboard()
         }

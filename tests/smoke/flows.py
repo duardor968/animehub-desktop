@@ -6591,8 +6591,13 @@ def catalog_return(app):
     expect(app.sees("Volver a Descargas", role="Button", in_=bar), "left button returns to Descargas")
     expect(app.sees("Ir al catálogo", role="Button", in_=bar), "right button goes to the catalog grid")
     expect(not app.sees("Volver a Catálogo", role="Button"), "no redundant single Catálogo back link")
-    app.click("Ir al catálogo", role="Button", in_=bar)
-    app.until("on catalog grid", lambda: app.js("tabs.currentIndex === 1 && catalogPage.depth === 1"))
+    app.press_again("Ir al catálogo", role="Button", in_=bar)
+    if app.theme != "contrast":
+        expect(app.js("catalogPage.busy"), "in-tab «Ir al catálogo» keeps animated pop transition")
+    app.until(
+        "on catalog grid",
+        lambda: app.js("tabs.currentIndex === 1 && catalogPage.depth === 1 && !catalogPage.busy"),
+    )
     expect(not app.js("catalogPage.externalEntry"), "externalEntry cleared on catalog home")
     expect(app.sees("Episodios recientes"), "catalog browse grid shown")
 
@@ -6623,18 +6628,41 @@ def catalog_return(app):
     app.click("Ir al catálogo", role="Button", in_=bar)
     app.until("grid from Horario cross-tab", lambda: app.js("catalogPage.depth === 1"))
 
-    # 3. Smart re-entry: clicking Catálogo tab (or Ctrl+2) from another tab pops a cross-tab anime.
+    # 3. Smart re-entry: clicking Catálogo tab (or Ctrl+2) from another tab pops a cross-tab anime
+    # immediately with zero crossfade frames of the discarded AnimePage.
     open_mizu_from_downloads(app)
     app.page("Descargas")
     expect(app.js("catalogPage.depth === 2 && catalogPage.externalEntry"), "cross-tab anime still open in background")
-    app.page("Catálogo")
-    app.until("smart re-entry lands on catalog grid", lambda: app.js("tabs.currentIndex === 1 && catalogPage.depth === 1"))
+    app.press_again("Catálogo", role="PageTab")
+    expect(
+        app.js(
+            "tabs.currentIndex === 1 && catalogPage.depth === 1 && !catalogPage.busy"
+            " && catalogPage.currentItem.opacity === 1"
+        ),
+        "smart re-entry pops immediately without crossfade transition",
+    )
+    expect(
+        all(not busy for busy in app.frames("catalogPage.busy", 8)),
+        "zero crossfade frames after tab-switch smart re-entry",
+    )
+    app.settle()
     expect(not app.js("catalogPage.externalEntry") and app.sees("Episodios recientes"), "clean catalog grid on tab click")
 
     open_mizu_from_downloads(app)
     app.page("Biblioteca")
-    app.key("Ctrl+2")
-    app.until("Ctrl+2 smart re-entry lands on grid", lambda: app.js("tabs.currentIndex === 1 && catalogPage.depth === 1"))
+    app.send("key", text="Ctrl+2", quick=True)
+    expect(
+        app.js(
+            "tabs.currentIndex === 1 && catalogPage.depth === 1 && !catalogPage.busy"
+            " && catalogPage.currentItem.opacity === 1"
+        ),
+        "Ctrl+2 smart re-entry pops immediately without crossfade transition",
+    )
+    expect(
+        all(not busy for busy in app.frames("catalogPage.busy", 8)),
+        "zero crossfade frames after Ctrl+2 smart re-entry",
+    )
+    app.settle()
     expect(not app.js("catalogPage.externalEntry"), "Ctrl+2 clears cross-tab anime")
 
     # 4. History traversal (Alt+← / Alt+→) is NEVER overridden by smart re-entry.
@@ -6791,7 +6819,10 @@ def catalog_return_layout(app):
     app.key("Return")
     app.until("Return on Ir al catálogo opens catalog grid", lambda: app.js("catalogPage.depth === 1"))
     after = app.focus()
-    expect(after is not None and after["shown"], f"keyboard focus stays on a visible control after pop: {after}")
+    expect(
+        after is not None and after["shown"] and after["framed"] and after["role"] != "NoRole",
+        f"visible framed interactive control holds focus after Return on Ir al catálogo: {after}",
+    )
 
 
 # ---- The app's own, shorter: after the long ones, they fill the free turns

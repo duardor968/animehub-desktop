@@ -58,7 +58,6 @@ Item {
 
         Button {
             id: backOrigin
-            flat: !root.overArt
             width: Math.max(Tokens.controlHeight,
                             Math.min(implicitWidth, 340, implicitWidth - backBar.lacking))
             icon.source: Theme.source(Theme.icon.chevronLeft)
@@ -71,7 +70,6 @@ Item {
         }
         Button {
             id: catalogReturn
-            flat: !root.overArt
             icon.source: Theme.source(Theme.icon.grid)
             icon.width: 14
             icon.height: 14

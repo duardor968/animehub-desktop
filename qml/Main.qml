@@ -362,7 +362,7 @@ ApplicationWindow {
             // was left holding an anime opened from outside Catálogo.
             if (currentIndex === 1 && !window.travelling && !window.openingCatalogAnime
                 && window.catalogPage?.externalEntry)
-                window.catalogPage.home()
+                window.catalogPage.home(true)
             window.app.settings.setValue("window/page", currentIndex)
             rememberLater.restart()
         }
