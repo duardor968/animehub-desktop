@@ -18,13 +18,13 @@ Flickable {
     property var counts: []
     property bool compact: false
     // At each side of a tab's text, and before its count.
-    readonly property int inset: compact ? 8 : 12
+    readonly property int inset: compact ? 7 : 12
     readonly property int gap: compact ? 4 : 6
     readonly property int dotSize: 6
     readonly property int dotGap: compact ? 5 : 6
     // Room holding the 1 px hairline between Domingo (6) and Toda la semana (7); Row spacing
-    // adds 2 px each side, giving 14 px (normal) / 9 px (compact) between each tab edge and line.
-    readonly property int dividerRoom: compact ? 15 : 25
+    // adds 2 px each side, giving 14 px (normal) / 8 px (compact) between each tab edge and line.
+    readonly property int dividerRoom: compact ? 13 : 25
 
     readonly property int count: 8
     readonly property int currentIndex: day
@@ -57,12 +57,18 @@ Flickable {
     function ensureVisible(item) {
         if (!item || contentWidth <= width)
             return
+        const maxX = Math.max(0, contentWidth - width)
         const left = item.x
         const right = item.x + item.width
         if (left < contentX)
-            contentX = left
+            contentX = Math.max(0, Math.min(left, maxX))
         else if (right > contentX + width)
-            contentX = Math.max(0, right - width)
+            contentX = Math.max(0, Math.min(right - width, maxX))
+    }
+
+    function syncScroll() {
+        clampScroll()
+        ensureVisible(itemAt(day))
     }
 
     function walk(event, target) {
@@ -88,9 +94,10 @@ Flickable {
     Accessible.role: Accessible.PageTabList
     Accessible.name: "Días"
 
+    Component.onCompleted: Qt.callLater(syncScroll)
     onDayChanged: ensureVisible(itemAt(day))
-    onWidthChanged: clampScroll()
-    onContentWidthChanged: clampScroll()
+    onWidthChanged: syncScroll()
+    onContentWidthChanged: syncScroll()
     Keys.onLeftPressed: event => walk(event, day - 1)
     Keys.onRightPressed: event => walk(event, day + 1)
     Keys.onPressed: event => {
@@ -126,6 +133,7 @@ Flickable {
                 leftPadding: root.inset + (isToday ? root.dotSize + root.dotGap : 0)
                 rightPadding: root.inset + (countText !== "" ? Math.ceil(counted.implicitWidth) + root.gap : 0)
                 focusPolicy: checked || activeFocus ? Qt.StrongFocus : Qt.ClickFocus
+                Accessible.selected: checked
                 Accessible.name: root.dated(index) + (isToday ? ", hoy" : "")
                                  + (countText === "" ? ""
                                                      : ", " + countText
@@ -202,6 +210,7 @@ Flickable {
             leftPadding: root.inset
             rightPadding: root.inset + (countText !== "" ? Math.ceil(weekCount.implicitWidth) + root.gap : 0)
             focusPolicy: checked || activeFocus ? Qt.StrongFocus : Qt.ClickFocus
+            Accessible.selected: checked
             Accessible.name: root.names[7]
                              + (countText === "" ? ""
                                                  : ", " + countText

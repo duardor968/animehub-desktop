@@ -21,7 +21,7 @@ Item {
     // 0 = Monday … 6 = Sunday, 7 the whole week.
     readonly property int day: app.settings.scheduleViewMode === "week" ? 7
                                : picked < 0 ? library.todayWeekday : picked
-    readonly property bool compact: width < 980
+    readonly property bool compact: width < 1160
 
     readonly property var airings: library.weeklySchedule
     readonly property bool loaded: library.scheduleLoaded || airings.length > 0

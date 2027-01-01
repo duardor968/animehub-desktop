@@ -8,15 +8,17 @@ import contextlib
 import itertools
 import json
 import re
+import shutil
 import sqlite3
 import time
 import traceback
 
-from app import WINDOWS, Failure, rows_of, start
+from app import WINDOWS, App, Failure, rows_of, start
 from anilist import AHEAD, RETURN
-from fixture import (CLIP, JDOWNLOADER, connect_anilist, leave_for_later, lose_videos, move_videos,
-                     other_disk, queue_more_than_fits, slugify, some_files, speeds, take_disk,
-                     take_outer_disk, true_sizes, versions, write_playlist)  # fmt: skip
+from fixture import (CLIP, JDOWNLOADER, connect_anilist, iso, leave_for_later, lose_videos,
+                     move_videos, other_disk, queue_more_than_fits, slugify, some_files, speeds,
+                     take_disk, take_outer_disk, true_sizes, versions, write_playlist,
+                     write_profile)  # fmt: skip
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -3264,6 +3266,18 @@ def schedule(app):
         expect(dom[0] + dom[2] < div[0] and div[0] + div[2] < week[0],
                f"divider between {sunday_label!r} and Toda la semana: dom={dom}, div={div}, week={week}")  # fmt: skip
 
+    def check_week_visible(target, where):
+        expect(target.js("currentIndex === 7 && itemAt(7).checked && itemAt(7).Accessible.selected", **tabs),
+               f"week tab selected ({where})")  # fmt: skip
+        tbox = target.find(**tabs)[0]["box"]
+        week_matches = target.find("Toda la semana", type="TabButton", in_=tabs)
+        expect(len(week_matches) == 1 and week_matches[0]["shown"], f"week tab shown ({where})")
+        wbox = week_matches[0]["box"]
+        expect(tbox[0] - 0.5 <= wbox[0] and wbox[0] + wbox[2] <= tbox[0] + tbox[2] + 0.5,
+               f"week tab unclipped inside DayTabs ({where}): tabs={tbox}, week={wbox}")  # fmt: skip
+
+    app.js("window.width = 1366")
+    app.settle()
     app.page("Horario")
     today = works()
     expect({"Ō", "Sora no Kagi", "Asagao no Rakugo"} <= today, f"Wednesday's works, not {today}")
@@ -3271,6 +3285,8 @@ def schedule(app):
     expect(not app.sees(like="Hoy ", type="TabButton", in_=tabs), "today never replaced with Hoy")
     wed = app.find("Miércoles 18", type="TabButton", in_=tabs)[0]
     expect(any(", hoy" in label for label in wed["labels"]), f"today's accessible name keeps hoy: {wed}")
+    expect(app.js("itemAt(2).Accessible.selected && !itemAt(7).Accessible.selected", **tabs),
+           "Accessible.selected mirrors checked tab")  # fmt: skip
     check_divider_and_dot("Miércoles 18", "Domingo 22")
 
     # Keyboard ←/→/Home/End walks all 8 stops (0..7) without breaking activeFocusOnTab.
@@ -3282,6 +3298,8 @@ def schedule(app):
         app.key("Right")
         walked.append(app.js("currentIndex", **tabs))
         expect(app.focus()["framed"], f"keyboard focus ring on tab {walked[-1]}")
+        expect(app.js(f"itemAt({walked[-1]}).Accessible.selected", **tabs),
+               f"Accessible.selected follows keyboard tab {walked[-1]}")  # fmt: skip
     expect(walked == list(range(8)), f"Home then → across all 8 tabs, not {walked}")
     check_divider_and_dot("Miércoles 18", "Domingo 22")  # today dot stays visible on Toda la semana
     app.key("Left")
@@ -3291,20 +3309,39 @@ def schedule(app):
     app.key("Home", "Right", "Right")
     expect(app.js("currentIndex", **tabs) == 2, "back to today via keyboard")
 
-    # Compact width (820 px) abbreviates weekday names and fits all 8 tabs + divider without overflow.
-    app.js("width = 820")
-    app.settle()
-    expect(app.js("compact", **tabs), "compact mode below 980 px")
-    expect(app.sees("Mié 18", type="TabButton", in_=tabs), "abbreviated real weekday in compact mode")
-    expect(not app.sees(like="Hoy ", type="TabButton", in_=tabs), "never Hoy in compact mode")
-    expect(app.js("contentWidth <= width", **tabs), "compact day tabs fit without horizontal overflow")
-    check_divider_and_dot("Mié 18", "Dom 22")
-    all_compact = app.find(type="TabButton", in_=tabs)
-    expect(len(all_compact) == 8 and len({round(t["box"][1]) for t in all_compact}) == 1,
-           f"all 8 compact tabs on one row: {all_compact}")  # fmt: skip
-    app.js(f"width = {SIZE.split('x')[0]}")
-    app.settle()
+    # Every desktop width from 820 to 1366 fits all 8 tabs + divider without horizontal clipping.
+    for width in (820, 980, 1024, 1100, 1159, 1160, 1366):
+        app.js(f"window.width = {width}")
+        app.settle()
+        want_compact = width < 1160
+        expect(app.js("compact", **tabs) == want_compact, f"compact={want_compact} at {width} px")
+        expect(app.js("contentWidth <= width", **tabs),
+               f"day tabs fit without overflow at {width} px: "
+               f"contentWidth={app.js('contentWidth', **tabs)}, width={app.js('width', **tabs)}")  # fmt: skip
+        expect(app.js("contentX", **tabs) == 0, f"contentX stays 0 at {width} px")
+        today_label, sunday_label = ("Mié 18", "Dom 22") if want_compact else ("Miércoles 18", "Domingo 22")
+        expect(app.sees(today_label, type="TabButton", in_=tabs), f"{today_label!r} at {width} px")
+        expect(not app.sees(like="Hoy ", type="TabButton", in_=tabs), f"never Hoy at {width} px")
+        check_divider_and_dot(today_label, sunday_label)
+        tbox = app.find(**tabs)[0]["box"]
+        all_tabs = app.find(type="TabButton", in_=tabs)
+        expect(len(all_tabs) == 8 and len({round(t["box"][1]) for t in all_tabs}) == 1,
+               f"all 8 tabs on one row at {width} px: {all_tabs}")  # fmt: skip
+        for tab in all_tabs:
+            box = tab["box"]
+            expect(tbox[0] - 0.5 <= box[0] and box[0] + box[2] <= tbox[0] + tbox[2] + 0.5,
+                   f"tab unclipped at {width} px: tabs={tbox}, tab={tab}")  # fmt: skip
 
+    # Selecting Toda la semana and resizing 1366 → 980 → 820 keeps weekTab visible and selected.
+    app.click("Toda la semana", type="TabButton", in_=tabs)
+    for width in (1366, 980, 820):
+        app.js(f"window.width = {width}")
+        app.settle()
+        expect(app.js("contentWidth <= width", **tabs), f"week view day tabs fit at {width} px")
+        check_week_visible(app, f"resize {width}")
+
+    app.js("window.width = 1366")
+    app.settle()
     app.click("Viernes 20")
     expect("Hibari Station" in works() and not works() & today, "only Friday's works")
     check_divider_and_dot("Miércoles 18", "Domingo 22")  # today dot stays visible on another day
@@ -3315,6 +3352,35 @@ def schedule(app):
     expect(app.sees("Hibari Station", name="pageTitle"), "the page of the work")
     app.click("Volver a Horario")
     expect("Hibari Station" in works(), "the way back to the same day")
+
+    # Startup in "week" mode at 980 px keeps Toda la semana selected and unclipped; even under
+    # forced overflow at 820 px, ensureVisible scrolls weekTab into view instead of clipping it.
+    week_profile = app.profile / "week-start"
+    write_profile(app.profile.parent / "template", week_profile, app.run.library, app.run.answers,
+                  downloads=False, settings={"ui/scheduleViewMode": "week"})
+    try:
+        with App(app.exe, week_profile, "980x700", 1, app.run.api, iso(app.run.library.now),
+                 app.run.base, False, app.theme, app.run.environment) as week_app:
+            week_app.page("Horario")
+            expect(week_app.js("compact", **tabs), "startup 980 px uses compact tabs")
+            expect(week_app.js("contentWidth <= width", **tabs), "startup 980 px fits without overflow")
+            check_week_visible(week_app, "startup 980 week")
+            week_app.js("counts = ['999','999','999','999','999','999','999','9999']", **tabs)
+            week_app.settle()
+            week_app.js("window.width = 820")
+            week_app.settle()
+            expect(week_app.js("contentWidth > width && contentX > 0", **tabs),
+                   "overflow on resize scrolls active weekTab into view")  # fmt: skip
+            check_week_visible(week_app, "overflow 820 week")
+            week_app.js("window.width = 980")
+            week_app.settle()
+            expect(week_app.js("contentWidth <= width && contentX === 0", **tabs),
+                   "widening back clamps contentX to 0")  # fmt: skip
+            check_week_visible(week_app, "widened 980 week")
+            if wrong := week_app.wrong():
+                raise Failure("week startup complaints:\n" + "\n".join(wrong))
+    finally:
+        shutil.rmtree(week_profile, ignore_errors=True)
 
 
 @flow("server-down")
