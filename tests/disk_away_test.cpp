@@ -1759,7 +1759,9 @@ private slots:
         const auto folder = QFileInfo(pathOf(kBebop, 1)).absolutePath();
         const auto open = [&] {
             app_->shown.clear();
+            QCoreApplication::processEvents();
             QStringList said{app_->says([&page] { page.openFolder(); })};
+            QCoreApplication::processEvents();
             said << app_->says([this] { app_->downloads.openSeriesFolder(kBebop); });
             return said;
         };
@@ -2534,10 +2536,13 @@ private slots:
         idle();
         QCOMPARE(disk_->takeWindowCalls(), 0);
 
-        // KeepAhead mark -> bin -> undo.
+        // KeepAhead mark -> bin -> undo (and binning inside DiskRequests never leaves stale
+        // FileState::Here that would write a bogus keep_ahead.away row).
         frieren.markWatchedThrough(2);
+        QCOMPARE(refused(), QStringList{});
         QTRY_VERIFY_WITH_TIMEOUT(!isThere(kFrieren, 1) && isThere(kFrieren, 3),
                                  kDownloadTestTimeout);
+        QCOMPARE(refused(), QStringList{});
         quiet();
         QCOMPARE(disk_->takeWindowCalls(), 0);
         frieren.undo();

@@ -750,6 +750,21 @@ void KnownDisks::expect(const QString& folder) {
     }
 }
 
+void KnownDisks::noteFile(const QString& path, FileState state) {
+    if (!found_) {
+        return;
+    }
+    if (const auto it = seen_.files.find(keyOf(path)); it != seen_.files.end()) {
+        it->state = state;
+    }
+    if (state == FileState::Here) {
+        if (const auto folder = seen_.folders.find(keyOf(folderOf(path)));
+            folder != seen_.folders.end() && folder->state == FileState::Deleted) {
+            folder->state = FileState::Here;
+        }
+    }
+}
+
 void KnownDisks::note(const QList<Sight>& sights) {
     load();
     auto memory = known_.memory;
@@ -994,7 +1009,9 @@ library::Whereabouts whereabouts(std::function<KnownDisks&()> disks) {
                     return disks().requests().ask(std::move(request));
                 },
             .cancel = [disks](const QObject* who,
-                              const QString& what) { disks().requests().cancel(who, what); }};
+                              const QString& what) { disks().requests().cancel(who, what); },
+            .noteFile = [disks](const QString& path,
+                                library::FileState state) { disks().noteFile(path, state); }};
 }
 
 } // namespace animehub::downloads

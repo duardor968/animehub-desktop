@@ -2324,6 +2324,7 @@ private:
     void settle() {
         QTRY_VERIFY(f_.manager->disks().ready());
         for (int turn = 0; turn < 4; ++turn) {
+            util::pool().waitForDone();
             bool done = false;
             QTimer::singleShot(0, [&done] { done = true; });
             QTRY_VERIFY(done);

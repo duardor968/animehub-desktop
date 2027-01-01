@@ -48,6 +48,8 @@ struct Whereabouts {
     // DiskRequests::ask / DiskRequests::cancel.
     std::function<bool(DiskRequests::Request request)> ask;
     std::function<void(const QObject* who, const QString& what)> cancel;
+    // Updates the current snapshot of `path` after a move to or from the bin, with no disk read.
+    std::function<void(const QString& path, FileState state)> noteFile;
 };
 
 } // namespace animehub::library

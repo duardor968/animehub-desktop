@@ -98,7 +98,13 @@ struct Fixture {
         mega = std::make_unique<downloads::mega::Api>(network);
         pixeldrain = std::make_unique<downloads::pixeldrain::Api>(network);
         manager = std::make_unique<downloads::DownloadManager>(
-            downloads::DownloadManager::Services{*api, *aria, *mega, *pixeldrain, *queue, *repo},
+            downloads::DownloadManager::Services{.api = *api,
+                                                 .transfer = *aria,
+                                                 .mega = *mega,
+                                                 .pixeldrain = *pixeldrain,
+                                                 .repository = *queue,
+                                                 .library = *repo,
+                                                 .diskPatience = testing::untilAnswered()},
             [this] {
                 return downloads::DownloadSettings{.directory = downloads,
                                                    .enqueueStartsQueue = starts};
@@ -1808,15 +1814,19 @@ private slots:
         const std::array<std::function<void()>, 2> bins{[&f] { f.view->trashFile(1); },
                                                         [&f] { f.view->trashWatched(); }};
         for (const auto& go : bins) {
+            QCoreApplication::processEvents();
             go();
             QVERIFY(!QFile::exists(path(1)) && !QFile::exists(copy));
+            QCoreApplication::processEvents();
             f.view->undo();
             QVERIFY(QFile::exists(path(1)) && QFile::exists(copy));
             COMPARE_LIBRARY(everythingIn(*f.db), whole);
         }
         // With another copy found since, the one there was opens again.
+        QCoreApplication::processEvents();
         f.view->trashFile(2);
         QVERIFY(f.repo->setEpisodeFile(slug, 2, elsewhere, 2048));
+        QCoreApplication::processEvents();
         f.view->undo();
         QCOMPARE(f.repo->episode(slug, 2)->value().filePath, path(2));
         QVERIFY(f.repo->removeEpisodeFile(slug, 2, elsewhere));
@@ -1827,16 +1837,19 @@ private slots:
 
         f.view->setKeepAhead(1);
         QSignalSpy binned(&keep, &downloads::KeepAhead::binned);
+        QCoreApplication::processEvents();
         f.view->markWatched(1);
         QCOMPARE(undoable.last().first().toString(),
                  QStringLiteral("Episodio 1 marcado como visto"));
         f.view->setBinWatched(true);
 
+        QCoreApplication::processEvents();
         f.view->markWatched(2);
         QCOMPARE(undoable.size(), 2);
         QCOMPARE(undoable.last().first().toString(),
                  QStringLiteral("Episodio 2 marcado como visto. 1 movido a la Papelera · 2 KB"));
         QVERIFY(!QFile::exists(path(1)));
+        QCoreApplication::processEvents();
         f.view->undo();
         QVERIFY(QFile::exists(path(1)));
         const auto state = [&f, &slug](int number) {
@@ -1845,6 +1858,7 @@ private slots:
         QCOMPARE(state(1), library::WatchState::Watched);
         QCOMPARE(state(2), library::WatchState::Unwatched);
 
+        QCoreApplication::processEvents();
         f.view->markWatchedThrough(3);
         QCOMPARE(undoable.last().first().toString(),
                  QStringLiteral("Episodios 1–3 marcados como vistos. 2 movidos a la Papelera · "

@@ -671,6 +671,9 @@ Stored<Trashed> LibraryService::trash(const QString& slug, const NameSakes& name
                     ++trashed.kept[trash_path.error()];
                     continue;
                 }
+                if (whereabouts_.noteFile) {
+                    whereabouts_.noteFile(location.path, FileState::Deleted);
+                }
                 ++trashed.count;
                 trashed.bytes += size;
                 trashed.files.append({.number = episode.number,
@@ -773,6 +776,9 @@ Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile
                     ++restored;
                 }
                 continue;
+            }
+            if (whereabouts_.noteFile) {
+                whereabouts_.noteFile(file.path, FileState::Here);
             }
             restored_paths.insert(file.path);
             ++restored;

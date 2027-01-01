@@ -123,6 +123,8 @@ public:
     void learn(const QStringList& files);
     // The same for the folder a download is on its way to.
     void expect(const QString& folder);
+    // Updates the active pool snapshot for `path` after AnimeHub moves it to or from the bin.
+    void noteFile(const QString& path, FileState state);
 
 signals:
     // What was away, lost or unknown may no longer be, or a folder has one more disk.

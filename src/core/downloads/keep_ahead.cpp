@@ -243,26 +243,38 @@ void KeepAhead::start(bool acts, bool restored) {
                 if (work == works_.end()) {
                     return;
                 }
-                if (const auto stored = services_.library.repository().filesOf(slug)) {
-                    for (const auto& file : *stored) {
-                        work->extraFiles.insert(file);
+                bool lost_any = false;
+                if (const auto episodes = episodesOf(slug)) {
+                    for (const auto& episode : *episodes) {
+                        if (!episode.filePath.isEmpty() && !work->onDisk.contains(episode.number)) {
+                            work->extraFiles.insert(episode.filePath);
+                        }
+                    }
+                    for (auto it = work->onDisk.cbegin(); it != work->onDisk.cend(); ++it) {
+                        const auto* episode = find(*episodes, it.key());
+                        if (!episode || episode->filePath.isEmpty()) {
+                            lost_any = true;
+                            break;
+                        }
                     }
                 }
-                services_.downloads.disks().requests().ask(
-                    {.who = this,
-                     .what = QStringLiteral("gone ") + slug,
-                     .paths = pathsOf(slug),
-                     .stands = [this, slug] { return works_.contains(slug); },
-                     .act =
-                         [this, slug] {
-                             const auto work = works_.find(slug);
-                             if (work == works_.end()) {
-                                 return;
-                             }
-                             if (const auto episodes = episodesOf(slug)) {
-                                 missGone(slug, *work, *episodes);
-                             }
-                         }});
+                if (lost_any) {
+                    services_.downloads.disks().requests().ask(
+                        {.who = this,
+                         .what = QStringLiteral("gone ") + slug,
+                         .paths = pathsOf(slug),
+                         .stands = [this, slug] { return works_.contains(slug); },
+                         .act =
+                             [this, slug] {
+                                 const auto work = works_.find(slug);
+                                 if (work == works_.end()) {
+                                     return;
+                                 }
+                                 if (const auto episodes = episodesOf(slug)) {
+                                     missGone(slug, *work, *episodes);
+                                 }
+                             }});
+                }
                 later(slug);
             });
     connect(&services_.downloads, &DownloadManager::dismissed, this,
