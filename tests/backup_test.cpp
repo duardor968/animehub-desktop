@@ -653,6 +653,11 @@ private slots:
                 u"'queued', 'D:/SECRETQUEUE/x', 1, 1, 1, 'SECRETDEVICE')"_s));
             QVERIFY((*database)->run(u"INSERT INTO download_request_receipt VALUES "
                                      u"('SECRETREQUEST', 1, 'SUB', 'obra-1', 1)"_s));
+            QVERIFY((*database)->run(
+                u"INSERT INTO jd_pending_cancel (engine, engine_endpoint, engine_device, "
+                u"engine_job_id, engine_link_ids, engine_destination, created_at) VALUES "
+                u"('jd_local', 'http://127.0.0.1:3128', 'SECRETJDDEV', 77, '[88]', "
+                u"'D:/SECRETSTAGE/.jd-1', 1)"_s));
         }
         {
             QSettings settings(settingsPath(data_), QSettings::IniFormat);
@@ -765,6 +770,9 @@ private slots:
             << QStringList{u"library-schema-9.sql"_s, u"schema-10.sql"_s} << 10;
         QTest::newRow("schema 11")
             << QStringList{u"library-schema-9.sql"_s, u"schema-10.sql"_s, u"schema-11.sql"_s} << 11;
+        QTest::newRow("schema 12") << QStringList{u"library-schema-9.sql"_s, u"schema-10.sql"_s,
+                                                  u"schema-11.sql"_s, u"schema-12.sql"_s}
+                                   << 12;
         QTest::newRow("a newer one")
             << QStringList{u"library-schema-9.sql"_s, u"schema-99.sql"_s} << 99;
     }
@@ -836,6 +844,9 @@ private slots:
             u"'Copia 1', 'queued', 'D:/x/Copia 1 - 03', 0, 2, 1, 1)"_s);
         run(u"DELETE FROM download WHERE id = 57"_s);
         run(u"INSERT INTO download_request_receipt VALUES ('req', 4, 'SUB', 'actual-2', 41)"_s);
+        run(u"INSERT INTO jd_pending_cancel (engine, engine_endpoint, engine_device, "
+            u"engine_job_id, engine_link_ids, engine_destination, created_at) VALUES "
+            u"('jd_local', 'http://127.0.0.1:3128', '', 91, '[92]', 'D:/x/.jd-91', 1)"_s);
         const auto before = createCopy(data_, path(u"before.ahbackup"_s), BackupKind::Manual);
         QVERIFY(before);
 
@@ -847,6 +858,7 @@ private slots:
         QCOMPARE(run(u"SELECT id FROM download"_s).toInt(), 41);
         QCOMPARE(run(u"SELECT bytes_done FROM download"_s).toInt(), 500);
         QCOMPARE(run(u"SELECT task_id FROM download_request_receipt"_s).toInt(), 41);
+        QCOMPARE(run(u"SELECT engine_job_id FROM jd_pending_cancel"_s).toInt(), 91);
         QCOMPARE(run(u"SELECT seq FROM sqlite_sequence WHERE name = 'download'"_s).toInt(), 57);
         // Its download can still be recorded, though the work is not in this library.
         QCOMPARE(run(u"SELECT in_library FROM anime WHERE slug = 'actual-2'"_s).toInt(), 0);
@@ -861,6 +873,7 @@ private slots:
         QVERIFY(after);
         QCOMPARE(after->digest, before->digest);
         QCOMPARE(run(u"SELECT id FROM download"_s).toInt(), 41);
+        QCOMPARE(run(u"SELECT engine_job_id FROM jd_pending_cancel"_s).toInt(), 91);
     }
 
     void restoresWhereThereIsNoLibrary() {

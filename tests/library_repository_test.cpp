@@ -232,10 +232,10 @@ const QStringList kNewColumns{
     QStringLiteral("anime.audio"),      QStringLiteral("anime.watch_later"),
     QStringLiteral("anime.keep_ahead"), QStringLiteral("anime_relation.kind")};
 
-// Undoes schemas 11 and 12, for a library as an earlier version left it.
+// Undoes schemas 11 to 13, for a library as an earlier version left it.
 void dropSinceSchemaEleven(storage::Database& database) {
     for (const auto* table : {"viewing", "up_next", "anilist_part", "anilist_match",
-                              "anilist_pending", "anilist_account"}) {
+                              "anilist_pending", "anilist_account", "jd_pending_cancel"}) {
         QVERIFY(database.run(QStringLiteral("DROP TABLE %1").arg(QLatin1StringView(table))));
     }
     for (const auto& column : kNewColumns) {
@@ -347,7 +347,38 @@ private slots:
     }
 
     void migratesToTheCurrentSchema() {
-        QCOMPARE(database_->schemaVersion(), 12);
+        QCOMPARE(database_->schemaVersion(), 13);
+    }
+
+    void migratesASchemaTwelveLibraryToSchemaThirteen() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("schema12.sqlite3"));
+        {
+            auto old = storage::Database::create(path, 12);
+            QVERIFY(old);
+            QCOMPARE((*old)->schemaVersion(), 12);
+            QVERIFY((*old)->run(
+                QStringLiteral("INSERT INTO anime (slug, title, in_library) VALUES ('sg', "
+                               "'Steins;Gate', 1)")));
+            QVERIFY((*old)->run(QStringLiteral(
+                "INSERT INTO download (slug, number, anime_title, state, target_path, "
+                "queue_order, created_at, updated_at, engine, engine_job_id, engine_submission, "
+                "engine_phase) VALUES ('sg', 22, 'Steins;Gate', 'failed', 'D:/Anime/SG - 22', 1, "
+                "1000, 1000, 'jd_local', 77, 'sub-1', 'cancelling')")));
+        }
+        auto upgraded = storage::Database::open(path);
+        QVERIFY2(upgraded, qPrintable(upgraded ? QString() : upgraded.error().message));
+        QCOMPARE((*upgraded)->schemaVersion(), 13);
+        QVERIFY(QFileInfo::exists(path + QStringLiteral(".schema-12.bak")));
+        auto table = (*upgraded)->run(
+            QStringLiteral("SELECT name FROM sqlite_master WHERE type = 'table' AND name = "
+                           "'jd_pending_cancel'"));
+        QVERIFY(table && table->next());
+        auto kept = (*upgraded)->run(
+            QStringLiteral("SELECT slug, number, engine_job_id FROM download WHERE slug = 'sg'"));
+        QVERIFY(kept && kept->next());
+        QCOMPARE(kept->value(1).toDouble(), 22.0);
+        QCOMPARE(kept->value(2).toLongLong(), 77);
     }
 
     void fileReferenceLookupUsesTheReverseIndex() {
@@ -403,7 +434,7 @@ private slots:
         auto opened = storage::Database::open(path);
         QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().message));
         const auto& database = **opened;
-        QCOMPARE(database.schemaVersion(), 12);
+        QCOMPARE(database.schemaVersion(), 13);
         // The library as it was before the migration stays beside it.
         const auto copy = QStringLiteral("%1.schema-%2.bak").arg(path).arg(version);
         QVERIFY(QFileInfo::exists(copy));
@@ -3004,7 +3035,7 @@ private slots:
         auto opened = storage::Database::open(path);
         QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().message));
         auto& database = **opened;
-        QCOMPARE(database.schemaVersion(), 12);
+        QCOMPARE(database.schemaVersion(), 13);
         QCOMPARE(dump(database), before);
         const auto indexes = indexesOf(database);
         for (const auto& index : kNewIndexes) {
@@ -3113,7 +3144,7 @@ private slots:
             const auto later = storage::Database::open(path);
             QVERIFY(release->wait());
             QVERIFY2(later, why(later));
-            QCOMPARE((*later)->schemaVersion(), 12);
+            QCOMPARE((*later)->schemaVersion(), 13);
             QVERIFY(QFileInfo::exists(copy));
             QVERIFY(!QFileInfo::exists(partial));
         }
@@ -3144,14 +3175,14 @@ private slots:
                          qPrintable(opened.error().message));
             } else {
                 QVERIFY2(opened, why(opened));
-                QCOMPARE((*opened)->schemaVersion(), 12);
+                QCOMPARE((*opened)->schemaVersion(), 13);
             }
             QVERIFY(holder->wait());
         }
         // Free again: the next start makes the copy and updates.
         const auto opened = storage::Database::open(path);
         QVERIFY2(opened, why(opened));
-        QCOMPARE((*opened)->schemaVersion(), 12);
+        QCOMPARE((*opened)->schemaVersion(), 13);
         QVERIFY(QFileInfo::exists(copy));
         QVERIFY(!QFileInfo::exists(partial));
     }

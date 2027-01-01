@@ -1,5 +1,6 @@
 #include "app/app_controller.h"
 #include "app/storage_view.h"
+#include "download_test_support.h"
 #include "http_test_server.h"
 
 #include <QDir>
@@ -222,6 +223,72 @@ private slots:
         QVERIFY(!controller.backup()->linkedText().isEmpty());
         act(controller);
         QTRY_COMPARE(controller.backup()->linkedText(), QString());
+    }
+
+    // Deleting a library work with multiple offline JDownloader tasks clears Descargas immediately
+    // and emits a single coalesced reconnect notice via AppController::message.
+    void offlineJdCancelEmitsSingleCoalescedNoticeAndHidesTasksFromDownloads() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto closed = testing::closedPort();
+        QVERIFY(closed.isValid());
+        app::AppPaths paths;
+        paths.data = root.path();
+        paths.downloads = root.filePath(QStringLiteral("downloads"));
+        paths.apiBase = QUrl(QStringLiteral("http://127.0.0.1:1/"));
+        paths.isolated = true;
+        paths.transfers = true;
+        paths.smoke = true;
+        paths.detectJDownloader = false;
+        const auto slug = QStringLiteral("steins-gate");
+        {
+            const auto database =
+                storage::Database::open(root.filePath(QStringLiteral("library.sqlite3")));
+            QVERIFY(database);
+            library::LibraryRepository library(**database);
+            library::AnimeRecord anime;
+            anime.slug = slug;
+            anime.title = QStringLiteral("Steins;Gate");
+            QVERIFY(library.saveSnapshot(anime));
+            QVERIFY(library.setInLibrary(slug, true));
+            for (const int ep : {21, 22}) {
+                const auto target =
+                    QDir(paths.downloads)
+                        .filePath(QStringLiteral("Steins;Gate/Steins;Gate - %1").arg(ep));
+                const auto staging =
+                    QDir(paths.downloads)
+                        .filePath(QStringLiteral("Steins;Gate/.jd-stage-%1").arg(ep));
+                QVERIFY(QDir().mkpath(staging));
+                QVERIFY((*database)->run(
+                    QStringLiteral(
+                        "INSERT INTO download (slug, number, anime_title, state, target_path, "
+                        "error_code, queue_order, created_at, updated_at, engine, "
+                        "engine_endpoint, engine_job_id, engine_link_ids, engine_submission, "
+                        "engine_phase, engine_destination) VALUES (?, ?, 'Steins;Gate', 'failed', "
+                        "?, 'engine', ?, 1000, 1000, 'jd_local', ?, ?, ?, ?, 'transferring', ?)"),
+                    {slug, ep, target, ep, closed.toString(), 70 + ep,
+                     QStringLiteral("[%1]").arg(80 + ep), QStringLiteral("sub-%1").arg(ep),
+                     staging}));
+            }
+        }
+
+        app::AppController controller(paths);
+        QVERIFY2(controller.ready(), qPrintable(controller.problem()));
+        controller.start();
+        QTRY_COMPARE(controller.downloads()->current()->rowCount(), 1);
+        QVERIFY(controller.downloads()->barVisible());
+
+        QSignalSpy notices(&controller, &app::AppController::message);
+        QVERIFY(controller.library()->removePersonal({slug}));
+
+        QTRY_COMPARE(controller.downloads()->current()->rowCount(), 0);
+        QCOMPARE(controller.downloads()->queue()->rowCount(), 0);
+        QCOMPARE(controller.downloads()->active()->rowCount(), 0);
+        QVERIFY(!controller.downloads()->barVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(notices.size(), 1, 10'000);
+        QCOMPARE(notices.first().at(0).toString(),
+                 QStringLiteral("Se cancelará también en JDownloader al reconectar"));
+        QCOMPARE(notices.first().at(1).toBool(), false);
     }
 };
 

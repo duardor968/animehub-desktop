@@ -3,6 +3,7 @@
 #include "app/schedule.h"
 #include "app/title_search.h"
 #include "cache_clock.h"
+#include "download_test_support.h"
 #include "downloads/aria2.h"
 #include "http_test_server.h"
 #include "library_dump.h"
@@ -3732,6 +3733,199 @@ private slots:
             }
         }
         QVERIFY(found_started_card);
+    }
+
+    // Deleting an anime from the library while JDownloader is offline immediately removes both
+    // active/failed JD downloads and failed native downloads from visible Descargas and silently
+    // cleans up JDownloader once it reconnects.
+    void deletingAWorkWhileJdIsOfflineRemovesItFromDownloadsAndCancelsOnReconnect() {
+        using downloads::DownloadEngine;
+        using downloads::TaskOrigin;
+        using downloads::TaskState;
+        testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto stop = qScopeGuard([&f] { f.cleanup(); });
+
+        auto jd_server = std::make_unique<HttpTestServer>();
+        QVERIFY(jd_server->listen());
+        const auto port = static_cast<quint16>(jd_server->url().port());
+        qint64 next_job = 77;
+        QHash<qint64, qint64> job_links;
+        QHash<qint64, bool> job_moved;
+        QSet<qint64> aborted_jobs;
+        QSet<qint64> removed_links;
+        const auto install_jd = [&](HttpTestServer& server) {
+            server.route("GET", "/linkgrabberv2/addLinks", [&](const auto&) {
+                const qint64 job = next_job++;
+                job_links.insert(job, job + 11);
+                return HttpTestServer::Response{
+                    .body = QByteArrayLiteral("{\"data\":{\"id\":") + QByteArray::number(job) +
+                            QByteArrayLiteral("}}")};
+            });
+            server.route("GET", "/linkgrabberv2/queryLinkCrawlerJobs", [&](const auto& r) {
+                const auto q = QUrl::fromPercentEncoding(r.query);
+                QJsonArray arr;
+                for (const auto job : job_links.keys()) {
+                    if (q.contains(QString::number(job))) {
+                        arr.append(QJsonObject{{QStringLiteral("jobId"), job},
+                                               {QStringLiteral("checking"), false},
+                                               {QStringLiteral("crawling"), false}});
+                    }
+                }
+                return HttpTestServer::Response{
+                    .body = QJsonDocument(QJsonObject{{QStringLiteral("data"), arr}}).toJson()};
+            });
+            server.route("GET", "/linkgrabberv2/queryLinks", [&](const auto& r) {
+                const auto q = QUrl::fromPercentEncoding(r.query);
+                QJsonArray arr;
+                for (auto it = job_links.cbegin(); it != job_links.cend(); ++it) {
+                    if (q.contains(QString::number(it.key())) && !job_moved.value(it.key()) &&
+                        !removed_links.contains(it.value())) {
+                        arr.append(QJsonObject{{QStringLiteral("uuid"), it.value()},
+                                               {QStringLiteral("name"), QStringLiteral("ep.mp4")},
+                                               {QStringLiteral("availability"),
+                                                QStringLiteral("ONLINE")},
+                                               {QStringLiteral("bytesTotal"), 8}});
+                    }
+                }
+                return HttpTestServer::Response{
+                    .body = QJsonDocument(QJsonObject{{QStringLiteral("data"), arr}}).toJson()};
+            });
+            server.route("GET", "/linkgrabberv2/moveToDownloadlist", [&](const auto& r) {
+                const auto q = QUrl::fromPercentEncoding(r.query);
+                for (auto it = job_links.cbegin(); it != job_links.cend(); ++it) {
+                    if (q.contains(QString::number(it.value()))) {
+                        job_moved.insert(it.key(), true);
+                    }
+                }
+                return HttpTestServer::Response{.body = "{\"data\":null}"};
+            });
+            server.route("GET", "/downloadsV2/forceDownload", [](const auto&) {
+                return HttpTestServer::Response{.body = "{\"data\":null}"};
+            });
+            server.route("GET", "/downloadsV2/queryLinks", [&](const auto& r) {
+                const auto q = QUrl::fromPercentEncoding(r.query);
+                QJsonArray arr;
+                for (auto it = job_links.cbegin(); it != job_links.cend(); ++it) {
+                    if (q.contains(QString::number(it.key())) && job_moved.value(it.key()) &&
+                        !removed_links.contains(it.value())) {
+                        arr.append(QJsonObject{{QStringLiteral("uuid"), it.value()},
+                                               {QStringLiteral("name"), QStringLiteral("ep.mp4")},
+                                               {QStringLiteral("finished"), false},
+                                               {QStringLiteral("running"), true},
+                                               {QStringLiteral("bytesLoaded"), 2},
+                                               {QStringLiteral("bytesTotal"), 8},
+                                               {QStringLiteral("speed"), 0}});
+                    }
+                }
+                return HttpTestServer::Response{
+                    .body = QJsonDocument(QJsonObject{{QStringLiteral("data"), arr}}).toJson()};
+            });
+            server.route("GET", "/linkgrabberv2/abort", [&](const auto& r) {
+                aborted_jobs.insert(QUrl::fromPercentEncoding(r.query).toLongLong());
+                return HttpTestServer::Response{.body = "{\"data\":true}"};
+            });
+            for (const auto& prefix : {QByteArray("/linkgrabberv2/"), QByteArray("/downloadsV2/")}) {
+                server.route("GET", prefix + "removeLinks", [&](const auto& r) {
+                    const auto q = QUrl::fromPercentEncoding(r.query);
+                    for (const auto uuid : job_links.values()) {
+                        if (q.contains(QString::number(uuid))) {
+                            removed_links.insert(uuid);
+                        }
+                    }
+                    return HttpTestServer::Response{.body = "{\"data\":null}"};
+                });
+            }
+        };
+        install_jd(*jd_server);
+
+        const auto slug = testing::kFrieren;
+        QVERIFY(f.library->setInLibrary(slug, true));
+        QVERIFY(f.library->syncEpisodes(slug,
+                                        {{.id = QStringLiteral("1"), .number = 1},
+                                         {.id = QStringLiteral("2"), .number = 2},
+                                         {.id = QStringLiteral("3"), .number = 3}},
+                                        false));
+        f.downloadEngine = DownloadEngine::JDownloaderLocal;
+        f.jdEndpoint = jd_server->url();
+        f.resolveTo(
+            testing::resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1")}}),
+            slug);
+        f.makeManager();
+
+        // Ep. 1: active Downloading in JD (job 77).
+        const auto id1 = *f.manager->enqueue(slug, 1, testing::titleOf(slug), TaskOrigin::Manual);
+        QTRY_VERIFY_WITH_TIMEOUT(job_moved.value(77), testing::kDownloadTestTimeout);
+        const auto staging1 = f.taskOf(id1)->engineDestination;
+
+        // Ep. 2: handed-over JD task (job 78) that already Failed while JD was offline.
+        const auto id2 = *f.manager->enqueue(slug, 2, testing::titleOf(slug), TaskOrigin::Manual);
+        QTRY_VERIFY_WITH_TIMEOUT(job_moved.value(78), testing::kDownloadTestTimeout);
+        const auto staging2 = f.taskOf(id2)->engineDestination;
+        auto failed_jd = *f.taskOf(id2);
+        failed_jd.state = TaskState::Failed;
+        failed_jd.issue = downloads::TaskIssue::Engine;
+
+        // Ep. 3: native Failed task with a partial file on disk.
+        const auto native_path = f.episodePath(slug, 3) + QStringLiteral(".mp4");
+        auto native_task = f.repository->create(slug, 3, testing::titleOf(slug), api::Audio::Sub,
+                                                TaskOrigin::Manual, native_path);
+        QVERIFY(native_task);
+        native_task->state = TaskState::Failed;
+        native_task->issue = downloads::TaskIssue::Connection;
+        QVERIFY(f.repository->save(*native_task));
+        QVERIFY(QDir().mkpath(QFileInfo(native_path).absolutePath()));
+        QFile partial(native_path + QStringLiteral(".part"));
+        QVERIFY(partial.open(QIODevice::WriteOnly) && partial.write("half") == 4);
+        partial.close();
+
+        // Reload so Ep. 2 is Failed and Ep. 3 is Failed while Ep. 1 resumes Downloading.
+        bool stopped = false;
+        f.manager->shutdown([&] { stopped = true; }, false);
+        QVERIFY(stopped);
+        QVERIFY(f.repository->save(failed_jd));
+        f.manager.reset();
+        f.engine.reset();
+        f.makeManager();
+        QTRY_COMPARE_WITH_TIMEOUT(f.taskOf(id1)->state, TaskState::Downloading,
+                                  testing::kDownloadTestTimeout);
+        QCOMPARE(f.taskOf(id2)->state, TaskState::Failed);
+        QCOMPARE(f.taskOf(native_task->id)->state, TaskState::Failed);
+
+        library::LibraryService service(*f.library, *f.api);
+        LibraryModel model(service, *f.manager, *f.api);
+        QVERIFY(model.contains(slug));
+
+        // Take JD offline, then remove the anime from the library.
+        jd_server.reset();
+        QSignalSpy deferred(f.manager.get(), &downloads::DownloadManager::jdCancelDeferred);
+        QVERIFY(model.removePersonal({slug}));
+        QVERIFY(!model.contains(slug));
+
+        QTRY_VERIFY_WITH_TIMEOUT(!f.manager->activeTaskFor(slug, 1) &&
+                                     !f.manager->activeTaskFor(slug, 2) &&
+                                     !f.manager->activeTaskFor(slug, 3),
+                                 testing::kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(deferred.size(), 1, testing::kDownloadTestTimeout);
+        QCOMPARE(f.manager->pendingJdCancelCount(), 2);
+        QCOMPARE(f.taskOf(id1)->state, TaskState::Cancelled);
+        QCOMPARE(f.taskOf(id2)->state, TaskState::Cancelled);
+        QCOMPARE(f.taskOf(native_task->id)->state, TaskState::Cancelled);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(partial.fileName()),
+                                 testing::kDownloadTestTimeout);
+
+        // Bring JD back online on the same port: both jobs are aborted & removed silently.
+        jd_server = std::make_unique<HttpTestServer>();
+        install_jd(*jd_server);
+        QVERIFY(jd_server->listen(port));
+        QTRY_VERIFY_WITH_TIMEOUT(aborted_jobs.contains(77) && aborted_jobs.contains(78) &&
+                                     removed_links.contains(88) && removed_links.contains(89),
+                                 testing::kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f.manager->pendingJdCancelCount(), 0,
+                                  testing::kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(staging1) && !QFileInfo::exists(staging2),
+                                 testing::kDownloadTestTimeout);
+        QCOMPARE(deferred.size(), 1); // never re-notified on reconnect
     }
 };
 
