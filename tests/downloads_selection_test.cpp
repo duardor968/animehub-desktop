@@ -776,7 +776,15 @@ private slots:
         QCOMPARE(selection.mainText(), QStringLiteral("Reintentar"));
         const auto looked = videos.asked.size();
         selection.act();
-        QTRY_VERIFY(videos.asked.size() > looked);
+        const auto bebopMissing = [&] {
+            const auto tasks = world.f.manager->tasks();
+            return std::ranges::all_of(tasks, [&](const downloads::Task& task) {
+                return task.slug != kBebop ||
+                       world.sizes->answer(task) == downloads::HeldSizes::Answer::Missing;
+            });
+        };
+        QTRY_VERIFY(videos.asked.size() > looked && bebopMissing());
+        QTRY_COMPARE(world.later->ready(), 3);
 
         world.choose(Section::Later, {kFrieren, kBebop});
         QTRY_COMPARE(selection.mainText(), QStringLiteral("Descargar (2)"));

@@ -264,6 +264,7 @@ class BackupViewTest : public QObject {
     }
     // Neither now nor once it is looked at again, and asking for it does nothing.
     static void notOffered(App& app) {
+        settle(app);
         app.answered();
         QTRY_COMPARE(app.view.linkedText(), QString());
         const auto whole = testing::everythingIn(*app.database, testing::kFetched);

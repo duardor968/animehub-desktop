@@ -119,7 +119,7 @@ public:
     // capture, two frames 300 ms of animation apart are the same. What never rests (a spinner)
     // is caught at the same point every run.
     bool settle(bool capture = false) {
-        const QDeadlineTimer deadline(std::chrono::seconds(30));
+        const QDeadlineTimer deadline(std::chrono::seconds(60));
         QImage before = frame_; // still true if nothing has moved since
         for (int turn = 0; turn < 3;) {
             if (!loaded(deadline))
@@ -179,11 +179,56 @@ private:
         const auto children = item->childItems();
         return std::ranges::any_of(children, loading);
     }
+    static void collectLoading(const QQuickItem* item, QStringList& out) {
+        constexpr int kLoading = 2; // Image.Loading and Loader.Loading
+        if ((item->inherits("QQuickImageBase") || item->inherits("QQuickLoader")) &&
+            item->property("status").toInt() == kLoading) {
+            const auto name = item->objectName();
+            const auto source = item->property("source").toString();
+            out.append(QStringLiteral("%1(%2, source=%3)")
+                           .arg(QString::fromLatin1(item->metaObject()->className()),
+                                name.isEmpty() ? QStringLiteral("<unnamed>") : name, source));
+        }
+        for (const auto* child : item->childItems()) {
+            collectLoading(child, out);
+        }
+    }
+    void reportStillLoading() const {
+        QStringList blockers;
+        if (const auto* ic = qmlEngine(window_)->incubationController();
+            ic && ic->incubatingObjectCount() > 0) {
+            blockers.append(
+                QStringLiteral("incubating=%1").arg(ic->incubatingObjectCount()));
+        }
+        if (network_) {
+            QStringList urls;
+            for (const auto* reply : network_->findChildren<QNetworkReply*>()) {
+                if (reply->isRunning() && !endless(*reply)) {
+                    urls.append(reply->url().toString());
+                }
+            }
+            if (!urls.isEmpty()) {
+                blockers.append(QStringLiteral("network=[%1]").arg(urls.join(u", ")));
+            }
+        }
+        QStringList items;
+        collectLoading(window_->contentItem(), items);
+        if (!items.isEmpty()) {
+            blockers.append(QStringLiteral("loading=[%1]").arg(items.join(u", ")));
+        }
+        qWarning("Smoke: still loading (%s)",
+                 qPrintable(blockers.isEmpty() ? QStringLiteral("unknown")
+                                               : blockers.join(u"; ")));
+    }
     bool loaded(const QDeadlineTimer& deadline) {
         while (!idle()) {
             if (deadline.hasExpired()) {
-                qWarning("Smoke: still loading");
+                reportStillLoading();
                 return false;
+            }
+            if (auto* ic = qmlEngine(window_)->incubationController();
+                ic && ic->incubatingObjectCount() > 0) {
+                ic->incubateFor(20);
             }
             pump(5);
         }

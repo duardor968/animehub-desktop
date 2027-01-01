@@ -46,6 +46,7 @@
 #include <QThread>
 #include <QTimer>
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -130,6 +131,7 @@ public:
 
     QNetworkAccessManager* create(QObject* parent) override {
         auto* network = new QNetworkAccessManager(parent);
+        network->setTransferTimeout(std::chrono::seconds(15));
         QObject::connect(
             &relay_, &animehub::app::detail::ProxyUpdateRelay::proxyUpdated, network,
             [network](const animehub::network::ProxyConfig& next_config,
