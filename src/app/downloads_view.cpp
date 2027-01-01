@@ -1281,7 +1281,10 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
         const auto episode = series.episodes.value(*next);
         if (episode.state == library::WatchState::Watched) {
             row.watchText = QStringLiteral("Volver a ver");
-        } else if (episode.positionMs > 0) {
+        } else if (episode.positionMs > 0 ||
+                   std::ranges::any_of(series.episodes, [](const library::EpisodeRecord& item) {
+                       return item.state == library::WatchState::Watched || item.positionMs > 0;
+                   })) {
             row.watchText = QStringLiteral("Continuar ep. ") + display::episodeNumber(*next);
         } else {
             row.watchText = QStringLiteral("Ver ep. ") + display::episodeNumber(*next);

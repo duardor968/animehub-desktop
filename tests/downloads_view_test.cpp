@@ -2855,6 +2855,20 @@ private slots:
                               *watching.settings);
         QCOMPARE(vw.completed()->rows().size(), 1);
         QCOMPARE(vw.completed()->rows().first().watchText, QStringLiteral("Continuar ep. 1"));
+
+        // Unstarted completed series says "Ver ep. 1"; once episode 1 is watched and episode 2 is
+        // on disk at position 0, it switches to "Continuar ep. 2".
+        Fixture series;
+        QVERIFY(series.open());
+        QVERIFY(series.addOnDisk(1, 100'000'000));
+        QVERIFY(series.addOnDisk(2, 100'000'000));
+        series.manager->start(false);
+        app::DownloadsView vs(*series.manager, *series.library, *series.player, *series.settings);
+        QCOMPARE(vs.completed()->rows().size(), 1);
+        QCOMPARE(vs.completed()->rows().first().watchText, QStringLiteral("Ver ep. 1"));
+        QVERIFY(series.repo->setWatchState(QStringLiteral("a"), 1, library::WatchState::Watched));
+        series.library->announce(QStringLiteral("a"));
+        QTRY_COMPARE(vs.completed()->rows().first().watchText, QStringLiteral("Continuar ep. 2"));
     }
 
     void isolatedProfileBlocksExternalFolderAndFileLaunches() {

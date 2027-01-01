@@ -34,8 +34,8 @@ QList<int> diffRoles(const Card& a, const Card& b) {
     if (a.action != b.action) {
         roles.append(CardModel::ActionRole);
     }
-    if (a.stillUrl != b.stillUrl) {
-        roles.append(CardModel::StillRole);
+    if (a.actionText != b.actionText) {
+        roles.append(CardModel::ActionTextRole);
     }
     return roles;
 }
@@ -200,8 +200,8 @@ QVariant CardModel::data(const QModelIndex& index, int role) const {
         return card.fresh;
     case ActionRole:
         return card.action;
-    case StillRole:
-        return card.stillUrl;
+    case ActionTextRole:
+        return card.actionText;
     default:
         return {};
     }
@@ -211,7 +211,7 @@ QHash<int, QByteArray> CardModel::roleNames() const {
     static const QHash<int, QByteArray> kRoles{
         {SlugRole, "slug"},       {TitleRole, "title"},       {PosterRole, "posterUrl"},
         {CaptionRole, "caption"}, {ProgressRole, "progress"}, {EpisodeRole, "episode"},
-        {FreshRole, "fresh"},     {ActionRole, "action"},     {StillRole, "stillUrl"},
+        {FreshRole, "fresh"},     {ActionRole, "action"},     {ActionTextRole, "actionText"},
     };
     return kRoles;
 }

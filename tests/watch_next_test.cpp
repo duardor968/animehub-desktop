@@ -313,7 +313,7 @@ private slots:
         app.showHome();
         QCOMPARE(app.featured("slug"), kOne);
         QCOMPARE(app.featured("action"), QStringLiteral("play"));
-        QCOMPARE(app.featured("actionText"), QStringLiteral("Ver ep. 2"));
+        QCOMPARE(app.featured("actionText"), QStringLiteral("Continuar ep. 2"));
         QCOMPARE(app.home->readyCount(), 3);
         QCOMPARE(app.home->readyShelf()->rowCount(), 2);
 

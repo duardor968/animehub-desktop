@@ -433,7 +433,7 @@ public:
     // film), `failed` (some download of it), `episode` (the card's, if it can be downloaded; else
     // -1), `missing`, the unwatched ones the library still needs, `later` and `episodeLater`,
     // whether asking for those leaves them for later, and `next`, the one it goes on with (or -1).
-    // In the library also `playText` ("Ver ep. 5", with its episode on disk),
+    // In the library also `playText` ("Continuar ep. 5" or "Ver ep. 1", with its episode on disk),
     // `favorite`, `watchLater` and `franchise`, the id of its own or 0.
     Q_INVOKABLE QVariantMap workState(const QString& slug, double episode) const;
     // For a work known by its card alone, `addForLater` without following it. They say how it went
@@ -562,6 +562,7 @@ private:
     [[nodiscard]] bool shown(const library::LibraryEntry& entry, bool franchise_named) const;
     [[nodiscard]] bool named(const QString& title) const;
     [[nodiscard]] const library::FranchiseRecord* franchiseFor(qint64 id) const;
+    [[nodiscard]] static QString playText(const library::LibraryEntry& entry);
     [[nodiscard]] static QString readyCaption(const library::LibraryEntry& entry);
     [[nodiscard]] static QString factsOf(const library::LibraryEntry& entry);
     // 0..1 of the episode it goes on with; -1 when that is not under way.

@@ -132,6 +132,21 @@ def library(app, shot):
     shot(app, "search-nothing")
 
 
+def few_ready(_run, profile):
+    """Only three works on disk: one featured and two in «Para ver» (WideTile)."""
+    keep = ("o", "hoshikuzu-ferry-segunda-travesia", "inu-to-densha")
+    with contextlib.closing(sqlite3.connect(profile / "library.sqlite3")) as db, db:
+        db.execute(
+            f"DELETE FROM episode_file WHERE slug NOT IN ({', '.join('?' * len(keep))})",
+            keep,
+        )
+
+
+@group("home-few", prepare=few_ready)
+def home_few(app, shot):
+    shot(app, "home")
+
+
 PLAYLIST = rows_of("Lista de reproducción")
 INU = "Inu to Densha"
 

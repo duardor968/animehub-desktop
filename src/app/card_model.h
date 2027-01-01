@@ -12,13 +12,14 @@ struct Card {
     QString slug;
     QString title;
     QUrl posterUrl;
-    QUrl stillUrl; // the episode's, wide, for a card that is about one
     QString caption;
     double progress = -1; // < 0 hides the bar
     double episode = -1;  // the episode a click acts on, when there is one
     bool fresh = false;   // has episodes the user has not seen yet
-    // What the poster's own button does with the episode: "play", "download" or nothing.
+    // What the poster's own button does with the episode: "play", "download" or nothing, and its
+    // label ("Continuar ep. 5", "Ver ep. 1"; empty falls back to the action's generic label).
     QString action;
+    QString actionText;
 
     bool operator==(const Card&) const = default;
 };
@@ -39,7 +40,7 @@ public:
         EpisodeRole,
         FreshRole,
         ActionRole,
-        StillRole,
+        ActionTextRole,
     };
 
     using QAbstractListModel::QAbstractListModel;

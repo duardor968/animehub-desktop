@@ -6493,6 +6493,85 @@ def home_poster(app):
     expect(featured_box[3] >= 180, f"poster height whole in FeaturedCard, not {featured_box[3]}")
 
 
+def few_ready_home(_run, profile):
+    """Only three works on disk: one featured and two in «Para ver» (WideTile)."""
+    keep = ("o", "hoshikuzu-ferry-segunda-travesia", "inu-to-densha")
+    with contextlib.closing(sqlite3.connect(profile / "library.sqlite3")) as db, db:
+        db.execute(
+            f"DELETE FROM episode_file WHERE slug NOT IN ({', '.join('?' * len(keep))})",
+            keep,
+        )
+
+
+@flow("home-paraver")
+def home_paraver(app):
+    """«Para ver» uses vertical PosterCard with PlayDisc at rest, EdgeProgress, context menu, and
+    series-level «Continuar ep. X» across Home, AnimePage, and Downloads."""
+    # Featured hero (Ō: watched 1-8, ep 9 on disk at 0:00) says «Continuar ep. 9».
+    expect(app.sees("Continuar ep. 9", role="Button", in_={"type": "FeaturedCard", "in": HOME}),
+           "FeaturedCard button says Continuar ep. 9 for started series")
+
+    ready = rows_of("Para ver")
+    posters = app.find(type="PosterCard", in_=ready)
+    episodes = app.find(type="EpisodeCard", in_=ready)
+    expect(len(posters) >= 4 and not episodes,
+           f"Para ver renders PosterCard only (got {len(posters)} PosterCard, {len(episodes)} EpisodeCard)")
+    first_box = posters[0]["box"]
+    expect(first_box[3] > first_box[2], f"vertical poster aspect ratio in Para ver, not {first_box}")
+    expect(app.js("String(posterUrl) !== '' && quickAction === 'play' && quickAtRest === true",
+                  type="PosterCard", in_=ready, nth=0),
+           "PosterCard in Para ver has posterUrl, play quickAction, and quickAtRest")
+    expect(app.js("quickName === 'Continuar ep. 10'", like="Hibari Station,", type="PosterCard", in_=ready),
+           "started series in Para ver exposes Continuar ep. 10")
+    expect(app.sees(type="PlayDisc", in_={"like": "Hibari Station,", "type": "PosterCard", "in": ready}),
+           "centered PlayDisc visible at rest on Para ver PosterCard")
+    expect(app.sees(type="EdgeProgress", in_={"like": "El cartógrafo", "type": "PosterCard", "in": ready}),
+           "EdgeProgress visible on mid-episode card in Para ver")
+
+    # Right-click context menu preserves WorkMenu with «Continuar ep. 10».
+    app.click(like="Hibari Station, Ep.", role="Button", in_=ready, right=True)
+    expect(app.sees("Continuar ep. 10", role="MenuItem"), "WorkMenu offers Continuar ep. 10")
+    app.key("Esc")
+
+    # AnimePage: started series on next unwatched ep -> Continuar ep. 10; unstarted -> Ver ep. 1.
+    app.anime("Hibari Station")
+    expect(app.sees("Continuar ep. 10", role="Button"), "AnimePage primary button says Continuar ep. 10")
+    app.anime("Inu to Densha")
+    expect(app.sees("Ver ep. 1", role="Button"), "AnimePage primary button says Ver ep. 1 for unstarted series")
+
+    # Downloads Completadas: started series (Kuroshio Delivery) -> Continuar ep. 8; unstarted -> Ver ep. 1.
+    app.page("Descargas")
+    done = series_of("Completadas")
+    expect(app.sees("Continuar ep. 8, Kuroshio Delivery", role="Button", in_=done),
+           "Downloads row says Continuar ep. 8 for started series")
+    expect(app.sees("Ver ep. 1, Inu to Densha", role="Button", in_=done),
+           "Downloads row says Ver ep. 1 for unstarted series")
+
+
+@flow("home-few", prepare=few_ready_home)
+def home_few(app):
+    """With 1-2 items in «Para ver», WideTile uses poster: true, EdgeProgress, and series-level CTA."""
+    expect(app.sees("Continuar ep. 9", role="Button", in_={"type": "FeaturedCard", "in": HOME}),
+           "FeaturedCard says Continuar ep. 9")
+    shelf_box = {"label": "Para ver", "type": "Shelf"}
+    expect(app.js("tiled === true", **shelf_box), "Para ver switches to WideTile for 2 items")
+    tiles = app.find(type="WideTile", in_=shelf_box)
+    expect(len(tiles) == 2, f"two WideTiles in Para ver, not {len(tiles)}")
+    for idx in range(2):
+        expect(app.js("poster === true && String(pictureUrl) !== '' && quickAction === 'play'",
+                      type="WideTile", in_=shelf_box, nth=idx),
+               f"WideTile #{idx} uses poster: true and poster pictureUrl")
+    expect(app.sees(type="EdgeProgress", in_={"like": "Hoshikuzu Ferry: Segunda travesía,", "type": "WideTile", "in": shelf_box}),
+           "EdgeProgress visible on mid-episode WideTile")
+    expect(app.sees("Continuar ep. 5, Hoshikuzu Ferry: Segunda travesía", role="Button", in_=shelf_box),
+           "started WideTile button says Continuar ep. 5")
+    expect(app.sees("Ver ep. 1, Inu to Densha", role="Button", in_=shelf_box),
+           "unstarted WideTile button says Ver ep. 1")
+    app.click(like="Inu to Densha,", type="WideTile", in_=shelf_box, right=True)
+    expect(app.sees("Ver ep. 1", role="MenuItem"), "WideTile context menu opens with Ver ep. 1")
+    app.key("Esc")
+
+
 def verify_unread_changelog_clear(app, how, contrast=False):
     if contrast:
         app.send("contrast")

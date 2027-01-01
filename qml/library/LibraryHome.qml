@@ -213,14 +213,11 @@ Item {
                 // As the list's filter counts them, the one that leads the page included.
                 count: root.library.readyCount
                 model: root.library.readyShelf
-                itemTarget: 230
-                ratio: 9 / 16
-                textHeight: 73
                 tileBelow: 3
                 onReachedStart: if (root.led && !playlist.visible) lead.forceFocus(Qt.BacktabFocusReason)
 
-                card: EpisodeCard {
-                    id: episode
+                card: PosterCard {
+                    id: watch
 
                     required property var model
                     required property int index
@@ -229,17 +226,18 @@ Item {
                     focusPolicy: Qt.ClickFocus
                     text: model.title
                     caption: model.caption
-                    stillUrl: model.stillUrl
+                    posterUrl: model.posterUrl
                     progress: model.progress
                     fresh: model.fresh
-                    titleLines: 2
                     quickAction: "play"
+                    quickAtRest: true
+                    quickName: model.actionText
                     onClicked: root.activated(model.slug)
                     onActed: root.app.continueWatching(model.slug)
-                    Keys.onMenuPressed: menu.openFor(root.workOf(model), episode)
+                    Keys.onMenuPressed: menu.openFor(root.workOf(model), watch)
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        onTapped: menu.openFor(root.workOf(episode.model), null)
+                        onTapped: menu.openFor(root.workOf(watch.model), null)
                     }
                 }
                 tile: WideTile {
@@ -248,12 +246,14 @@ Item {
                     required property var model
                     required property int index
 
+                    poster: true
                     text: model.title
                     caption: model.caption
-                    pictureUrl: model.stillUrl
+                    pictureUrl: model.posterUrl
                     progress: model.progress
                     fresh: model.fresh
                     quickAction: "play"
+                    quickName: model.actionText
                     onClicked: root.activated(model.slug)
                     onActed: root.app.continueWatching(model.slug)
                     Keys.onMenuPressed: menu.openFor(root.workOf(model), wide)

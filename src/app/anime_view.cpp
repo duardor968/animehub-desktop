@@ -1125,7 +1125,8 @@ QString AnimeView::downloadText(double number) const {
     return filmText(later);
 }
 
-// A verb and what it acts on: "Ver ep. 9", "Descargar todo (8)", or "Reanudar la descarga".
+// A verb and what it acts on: "Continuar ep. 9", "Ver ep. 1", "Descargar todo (8)", or
+// "Reanudar la descarga".
 QString AnimeView::primaryText() const {
     const auto object = [this](const QString& film) {
         return single() || !summary_.target
@@ -1136,7 +1137,8 @@ QString AnimeView::primaryText() const {
     switch (summary_.primary) {
     case PrimaryAction::Play: {
         const auto episode = summary_.target ? episodes_.episode(*summary_.target) : std::nullopt;
-        const bool resume = episode && episode->positionMs > 0;
+        const bool resume = single() ? (episode && episode->positionMs > 0)
+                                     : (started() || (episode && episode->positionMs > 0));
         return (resume ? QStringLiteral("Continuar") : QStringLiteral("Ver")) + object({});
     }
     case PrimaryAction::Rewatch:

@@ -63,7 +63,7 @@ Item {
                   createEntry, detachEntry, copyLine, ...root.extra, copyEntry, linkEntry, removeLine,
                   removeEntry, deleteEntry]
 
-        // «Ver ep. 5», with it on disk.
+        // «Continuar ep. 5» or «Ver ep. 1», with it on disk.
         MenuEntry {
             id: playEntry
             wanted: Boolean(root.known.playText)

@@ -249,6 +249,9 @@ private slots:
         QTest::newRow("on disk") << finished << QList<double>{} << QList<double>{1} << -1
                                  << int(Action::Play) << QStringLiteral("Ver ep. 1") << QString()
                                  << QString();
+        QTest::newRow("started, next on disk")
+            << finished << QList<double>{1} << QList<double>{2} << -1 << int(Action::Play)
+            << QStringLiteral("Continuar ep. 2") << QString() << QString();
         QTest::newRow("a gap") << finished << QList<double>{1, 3} << QList<double>{1, 3} << -1
                                << int(Action::DownloadAll) << QStringLiteral("Descargar ep. 2")
                                << QString() << QString();
@@ -665,7 +668,7 @@ private slots:
                  QStringLiteral("Episodios 7–10 marcados como no vistos"));
         QCOMPARE(watchedIn(*f.view), 6);
         QCOMPARE(f.repo->episode(slug, 10)->value().positionMs, 0);
-        QCOMPARE(f.view->primaryText(), QStringLiteral("Ver ep. 7"));
+        QCOMPARE(f.view->primaryText(), QStringLiteral("Continuar ep. 7"));
         f.view->undo();
         COMPARE_LIBRARY(everythingIn(*f.db), before);
         QCOMPARE(f.view->primaryText(), QStringLiteral("Continuar ep. 10"));
@@ -925,7 +928,7 @@ private slots:
         QVERIFY(f.add(3, TaskState::Failed));
         f.show();
         QCOMPARE(f.view->alternativeTitle(), QString()); // only punctuation and case differ
-        QCOMPARE(f.view->primaryText(), QStringLiteral("Ver ep. 2"));
+        QCOMPARE(f.view->primaryText(), QStringLiteral("Continuar ep. 2"));
         QVERIFY(f.view->showSecondaryDownload());
         QCOMPARE(f.view->batchDownloadText(), QStringLiteral("Descargar ep. 4"));
         QCOMPARE(f.view->missingCount(), 1);
@@ -3394,6 +3397,22 @@ private slots:
         QTRY_VERIFY(g.view->offline());
         QVERIFY2(testing::isRecentSince(g.view->savedSince(), saved),
                  qPrintable(g.view->savedSince()));
+    }
+
+    // Series-level Play CTA uses "Continuar ep. X" once started, "Ver ep. 1" when unstarted;
+    // single-episode films use "Ver" when unstarted and "Continuar" when mid-way.
+    void singleAndStartedSeriesPlayText() {
+        Fixture film;
+        QVERIFY(film.open(api::AnimeStatus::Finished, 1, 1, QStringLiteral("Película")));
+        QVERIFY(film.keep(1));
+        film.show();
+        QCOMPARE(film.view->primaryAction(), Action::Play);
+        QCOMPARE(film.view->primaryText(), QStringLiteral("Ver"));
+
+        QVERIFY(film.repo->setWatchState(QStringLiteral("a"), 1, library::WatchState::Watching,
+                                         120'000, 5'400'000));
+        film.library->announce(QStringLiteral("a"));
+        QTRY_COMPARE(film.view->primaryText(), QStringLiteral("Continuar"));
     }
 };
 

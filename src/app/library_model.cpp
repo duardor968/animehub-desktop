@@ -67,15 +67,6 @@ QString episodeLabel(bool later, double number, bool single) {
         later, single ? QString() : QStringLiteral("ep. ") + display::episodeNumber(number));
 }
 
-// "Continuar ep. 5" for an episode under way, "Ver ep. 5" for one still to begin.
-QString playText(const LibraryEntry& entry) {
-    const auto verb =
-        entry.resumePositionMs > 0 ? QStringLiteral("Continuar") : QStringLiteral("Ver");
-    return isSingle(entry)
-               ? verb
-               : verb + QStringLiteral(" ep. ") + display::episodeNumber(*entry.resumeNumber);
-}
-
 int episodesOf(const LibraryEntry& entry) {
     return std::max(entry.episodeCount.value_or(0), entry.knownEpisodes);
 }
@@ -362,6 +353,15 @@ void LibraryModel::refreshSchedule() {
 // A watched episode or one in progress.
 bool LibraryModel::started(const LibraryEntry& entry) {
     return entry.watchedEpisodes > 0 || entry.resumePositionMs > 0;
+}
+
+// "Continuar ep. 5" once a series is under way, "Ver ep. 1" before it begins.
+QString LibraryModel::playText(const LibraryEntry& entry) {
+    const bool single = isSingle(entry);
+    const bool resume = single ? entry.resumePositionMs > 0 : started(entry);
+    const auto verb = resume ? QStringLiteral("Continuar") : QStringLiteral("Ver");
+    return single ? verb
+                  : verb + QStringLiteral(" ep. ") + display::episodeNumber(*entry.resumeNumber);
 }
 
 // What the user keeps up with: a series begun and not finished, or one still running (airing,
@@ -1177,14 +1177,12 @@ void LibraryModel::rebuildShelves() {
         ready_cards.append({.slug = entry->slug,
                             .title = entry->title,
                             .posterUrl = entry->posterUrl,
-                            .stillUrl = !entry->resumeImage.isEmpty()   ? entry->resumeImage
-                                        : !entry->backdropUrl.isEmpty() ? entry->backdropUrl
-                                                                        : entry->posterUrl,
                             .caption = readyCaption(*entry),
                             .progress = episodeProgress(*entry),
                             .episode = *entry->resumeNumber,
                             .fresh = entry->newEpisodes > 0,
-                            .action = QStringLiteral("play")});
+                            .action = QStringLiteral("play"),
+                            .actionText = playText(*entry)});
     }
     ready_shelf_.setCards(std::move(ready_cards));
 

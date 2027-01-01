@@ -329,7 +329,7 @@ private slots:
         QCOMPARE(model.featured().value(QStringLiteral("detail")).toString(),
                  QStringLiteral("Ep. 2 de 3"));
         QCOMPARE(model.featured().value(QStringLiteral("actionText")).toString(),
-                 QStringLiteral("Ver ep. 2"));
+                 QStringLiteral("Continuar ep. 2"));
         QVERIFY(model.readyShelf()->cards().isEmpty());
         QCOMPARE(model.downloadCount(), 2);
         QCOMPARE(model.pendingCount(), 2); // ready's 3 and hole's 2
@@ -743,7 +743,7 @@ private slots:
                  QStringLiteral("2 animes · 2012–2014"));
         QCOMPARE(franchise.value(QStringLiteral("nextSlug")).toString(), QStringLiteral("second"));
         QCOMPARE(franchise.value(QStringLiteral("nextText")).toString(),
-                 QStringLiteral("Ver ep. 2"));
+                 QStringLiteral("Continuar ep. 2"));
         QCOMPARE(franchise.value(QStringLiteral("nextAction")).toString(), QStringLiteral("play"));
         QCOMPARE(franchise.value(QStringLiteral("nextLine")).toString(),
                  QStringLiteral("Part 2 · Ep. 2 de 3"));
@@ -760,10 +760,11 @@ private slots:
         QCOMPARE(row.data(LibraryModel::WorksRole).toStringList().size(), 2);
         // And offers what its page does.
         QCOMPARE(row.data(LibraryModel::ActionRole).toString(), QStringLiteral("play"));
-        QCOMPARE(row.data(LibraryModel::ActionTextRole).toString(), QStringLiteral("Ver ep. 2"));
+        QCOMPARE(row.data(LibraryModel::ActionTextRole).toString(),
+                 QStringLiteral("Continuar ep. 2"));
         const QVariantMap step{{QStringLiteral("slug"), QStringLiteral("second")},
                                {QStringLiteral("action"), QStringLiteral("play")},
-                               {QStringLiteral("text"), QStringLiteral("Ver ep. 2")}};
+                               {QStringLiteral("text"), QStringLiteral("Continuar ep. 2")}};
         QCOMPARE(model.franchiseNext(*group), step);
         QVERIFY(model.franchiseNext(*group + 1).isEmpty());
         // The posters are its rows without what is under a franchise, folded or not.
@@ -3631,6 +3632,96 @@ private slots:
         QCOMPARE(added.size(), 0);
         QVERIFY(!model.contains(QStringLiteral("show")));
         QVERIFY(!model.contains(QStringLiteral("film")));
+    }
+
+    // Series-level play CTAs use "Continuar ep. X" once started (even at position 0 of the next
+    // episode) and "Ver ep. 1" before beginning; single-episode works use "Continuar" only when
+    // mid-way. Ready shelf cards expose vertical posterUrl and actionText.
+    void playCtaAndReadyShelfPosters() {
+        LibraryFixture world;
+        const auto addWork = [&](const QString& slug, const QString& title, int episodes,
+                                 const QString& category, const QUrl& poster) {
+            library::AnimeRecord record;
+            record.slug = slug;
+            record.title = title;
+            record.category = category;
+            record.status = api::AnimeStatus::Finished;
+            record.episodeCount = episodes;
+            record.posterUrl = poster;
+            QVERIFY(world.repo->saveSnapshot(record));
+            QVERIFY(world.repo->setInLibrary(slug, true));
+            QList<api::Episode> list;
+            for (int n = 1; n <= episodes; ++n) {
+                list.append({.id = slug + QString::number(n), .number = double(n)});
+            }
+            QVERIFY(world.repo->syncEpisodes(slug, list, false));
+        };
+        const QUrl startedPoster(QStringLiteral("https://img.test/started-poster.webp"));
+        const QUrl freshPoster(QStringLiteral("https://img.test/fresh-poster.webp"));
+        const QUrl moviePoster(QStringLiteral("https://img.test/movie-poster.webp"));
+        addWork(QStringLiteral("started"), QStringLiteral("Started Show"), 12,
+                QStringLiteral("TV Anime"), startedPoster);
+        addWork(QStringLiteral("fresh"), QStringLiteral("Fresh Show"), 12,
+                QStringLiteral("TV Anime"), freshPoster);
+        addWork(QStringLiteral("movie"), QStringLiteral("Solo Movie"), 1,
+                QStringLiteral("Película"), moviePoster);
+
+        QVERIFY(
+            world.repo->setWatchState(QStringLiteral("started"), 1, library::WatchState::Watched));
+        QVERIFY(!world.keep(QStringLiteral("started"), 2).isEmpty());
+        QVERIFY(!world.keep(QStringLiteral("fresh"), 1).isEmpty());
+        QVERIFY(!world.keep(QStringLiteral("movie"), 1).isEmpty());
+
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        // "started" leads featured with watchedEpisodes=1, resumePositionMs=0 -> "Continuar ep. 2".
+        QCOMPARE(model.featured().value(QStringLiteral("slug")).toString(),
+                 QStringLiteral("started"));
+        QCOMPARE(model.featured().value(QStringLiteral("actionText")).toString(),
+                 QStringLiteral("Continuar ep. 2"));
+        QCOMPARE(model.workState(QStringLiteral("started"), -1)
+                     .value(QStringLiteral("playText"))
+                     .toString(),
+                 QStringLiteral("Continuar ep. 2"));
+        QCOMPARE(model.workState(QStringLiteral("fresh"), -1)
+                     .value(QStringLiteral("playText"))
+                     .toString(),
+                 QStringLiteral("Ver ep. 1"));
+        QCOMPARE(model.workState(QStringLiteral("movie"), -1)
+                     .value(QStringLiteral("playText"))
+                     .toString(),
+                 QStringLiteral("Ver"));
+
+        // Ready shelf carries vertical posterUrl and play actionText for each non-featured anime.
+        const auto* ready = model.readyShelf();
+        QCOMPARE(ready->rowCount(), 2);
+        QHash<QString, app::Card> by_slug;
+        for (const auto& card : ready->cards()) {
+            by_slug.insert(card.slug, card);
+        }
+        QCOMPARE(by_slug.value(QStringLiteral("fresh")).posterUrl, freshPoster);
+        QCOMPARE(by_slug.value(QStringLiteral("fresh")).actionText, QStringLiteral("Ver ep. 1"));
+        QCOMPARE(by_slug.value(QStringLiteral("movie")).posterUrl, moviePoster);
+        QCOMPARE(by_slug.value(QStringLiteral("movie")).actionText, QStringLiteral("Ver"));
+
+        // Mid-way single-episode movie switches to "Continuar" and exposes ActionTextRole.
+        QVERIFY(world.repo->setWatchState(QStringLiteral("movie"), 1, library::WatchState::Watching,
+                                          600'000, 5'400'000));
+        LibraryModel resumed(*world.service, *world.manager, *world.api);
+        QCOMPARE(resumed.workState(QStringLiteral("movie"), -1)
+                     .value(QStringLiteral("playText"))
+                     .toString(),
+                 QStringLiteral("Continuar"));
+        bool found_started_card = false;
+        for (int row = 0; row < resumed.readyShelf()->rowCount(); ++row) {
+            const auto idx = resumed.readyShelf()->index(row);
+            if (idx.data(app::CardModel::SlugRole).toString() == u"started") {
+                found_started_card = true;
+                QCOMPARE(idx.data(app::CardModel::PosterRole).toUrl(), startedPoster);
+                QCOMPARE(idx.data(app::CardModel::ActionTextRole).toString(),
+                         QStringLiteral("Continuar ep. 2"));
+            }
+        }
+        QVERIFY(found_started_card);
     }
 };
 

@@ -2,14 +2,16 @@ import QtQuick
 import AnimeHub
 import AnimeHub.Controls
 
-// A section with only a few items shows them as wide tiles, straight on the canvas: an episode to
-// watch keeps its still with the disc; an anime to download (`poster`) its poster and a button.
+// A section with only a few items shows them as wide tiles, straight on the canvas: a specific
+// episode keeps its still with the disc; an anime (`poster`) its poster and a button.
 Card {
     id: root
 
     property url pictureUrl
     property bool poster: false
     property real progress: -1
+    // What the action does, when there is more to say than its kind: «Continuar ep. 5».
+    property string quickName
 
     readonly property bool lit: hovered || disc.hovered || focusShown
     readonly property bool narrow: width < 440
@@ -44,6 +46,7 @@ Card {
                 visible: !root.poster && root.quickAction !== ""
                 anchors.centerIn: parent
                 kind: root.quickAction || "play"
+                text: root.quickName || look.text
                 emphasized: root.lit
                 Accessible.name: text + ", " + root.text
                 onClicked: root.acted()
@@ -55,7 +58,7 @@ Card {
             }
             EdgeProgress {
                 anchors.fill: parent
-                visible: root.progress > 0
+                visible: root.progress > 0 && root.progress < 1
                 radius: 8
                 value: root.progress
                 Accessible.name: root.caption

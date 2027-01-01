@@ -234,6 +234,7 @@ Item {
             progress: model.progress
             fresh: model.fresh
             quickAction: model.action ?? ""
+            quickName: model.actionText ?? ""
             owned: model.owned ?? false
             // The row is the keyboard's stop, not each card.
             focusPolicy: Qt.ClickFocus
