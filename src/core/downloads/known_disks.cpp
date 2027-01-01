@@ -758,9 +758,17 @@ void KnownDisks::noteFile(const QString& path, FileState state) {
         it->state = state;
     }
     if (state == FileState::Here) {
-        if (const auto folder = seen_.folders.find(keyOf(folderOf(path)));
-            folder != seen_.folders.end() && folder->state == FileState::Deleted) {
-            folder->state = FileState::Here;
+        for (auto at = folderOf(path);;) {
+            if (const auto folder = seen_.folders.find(keyOf(at));
+                folder != seen_.folders.end() &&
+                (folder->state == FileState::Deleted || folder->state == FileState::Lost)) {
+                folder->state = FileState::Here;
+            }
+            const auto around = folderOf(at);
+            if (around == at) {
+                break;
+            }
+            at = around;
         }
     }
 }

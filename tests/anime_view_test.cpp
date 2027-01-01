@@ -1863,6 +1863,7 @@ private slots:
         QCOMPARE(undoable.last().first().toString(),
                  QStringLiteral("Episodios 1–3 marcados como vistos. 2 movidos a la Papelera · "
                                 "4 KB"));
+        QCoreApplication::processEvents();
         f.view->undo();
         QVERIFY(QFile::exists(path(1)) && QFile::exists(path(2)));
         QCOMPARE(state(2), library::WatchState::Unwatched);

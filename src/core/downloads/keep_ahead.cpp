@@ -243,13 +243,13 @@ void KeepAhead::start(bool acts, bool restored) {
                 if (work == works_.end()) {
                     return;
                 }
+                if (const auto stored = services_.library.repository().filesOf(slug)) {
+                    for (const auto& file : *stored) {
+                        work->extraFiles.insert(file);
+                    }
+                }
                 bool lost_any = false;
                 if (const auto episodes = episodesOf(slug)) {
-                    for (const auto& episode : *episodes) {
-                        if (!episode.filePath.isEmpty() && !work->onDisk.contains(episode.number)) {
-                            work->extraFiles.insert(episode.filePath);
-                        }
-                    }
                     for (auto it = work->onDisk.cbegin(); it != work->onDisk.cend(); ++it) {
                         const auto* episode = find(*episodes, it.key());
                         if (!episode || episode->filePath.isEmpty()) {

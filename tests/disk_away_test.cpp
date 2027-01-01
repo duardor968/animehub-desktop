@@ -2564,6 +2564,76 @@ private slots:
         disk_->plug();
     }
 
+    // Replacing an already-tracked episode's path on another disk/folder or adding a second copy
+    // to episode_file still prefetches every file off-thread before KeepAhead::fill()/bin() runs.
+    void keepAheadPrefetchesReplacedAndSecondCopyFiles_data() {
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("replaced path") << u"replaced"_s;
+        QTest::newRow("second copy") << u"second-copy"_s;
+    }
+    void keepAheadPrefetchesReplacedAndSecondCopyFiles() {
+        QFETCH(const QString, kind);
+        quiet();
+        auto& frieren = *app_->pages[kFrieren];
+        QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+        quiet();
+
+        if (kind == u"replaced") {
+            // (a1) Replace tracked episode 2's path onto another disk before KeepAhead::fill().
+            const auto old_ep2 = pathOf(kFrieren, 2);
+            const auto alt_dir = f_.root->filePath(u"other-disk"_s);
+            QVERIFY(QDir().mkpath(alt_dir));
+            const auto alt_ep2 = alt_dir + u"/ep2.mkv"_s;
+            QVERIFY(QFile::copy(old_ep2, alt_ep2));
+            QVERIFY(f_.library->removeEpisodeFile(kFrieren, 2, old_ep2));
+            QVERIFY(f_.library->setEpisodeFile(kFrieren, 2, alt_ep2, QFileInfo(alt_ep2).size()));
+            disk_->takeWindowCalls();
+            app_->library.announce(kFrieren);
+            frieren.markWatched(1);
+            QTRY_VERIFY_WITH_TIMEOUT(isThere(kFrieren, 3), kDownloadTestTimeout);
+            quiet();
+            QCOMPARE(disk_->takeWindowCalls(), 0);
+
+            // (a2) Replace tracked episode 1's path into a new folder before KeepAhead::bin().
+            const auto old_ep1 = pathOf(kFrieren, 1);
+            const auto moved_dir = f_.downloadsDir + u"/moved-ep1"_s;
+            QVERIFY(QDir().mkpath(moved_dir));
+            const auto moved_ep1 = moved_dir + u"/ep1.mkv"_s;
+            QVERIFY(QFile::copy(old_ep1, moved_ep1));
+            f_.manager->disks().learn({moved_ep1});
+            quiet();
+            QVERIFY(f_.library->removeEpisodeFile(kFrieren, 1, old_ep1));
+            QVERIFY(
+                f_.library->setEpisodeFile(kFrieren, 1, moved_ep1, QFileInfo(moved_ep1).size()));
+            disk_->takeWindowCalls();
+            app_->library.announce(kFrieren);
+            frieren.markWatched(2);
+            QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(moved_ep1), kDownloadTestTimeout);
+            quiet();
+            QCOMPARE(disk_->takeWindowCalls(), 0);
+            return;
+        }
+
+        // (b) Add a second copy in episode_file for an already-tracked episode before bin().
+        frieren.markWatched(1);
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kFrieren, 3), kDownloadTestTimeout);
+        quiet();
+        const auto ep1 = pathOf(kFrieren, 1);
+        const auto copy_dir = f_.downloadsDir + u"/second-copy"_s;
+        QVERIFY(QDir().mkpath(copy_dir));
+        const auto copy_ep1 = copy_dir + u"/ep1-copy.mkv"_s;
+        QVERIFY(QFile::copy(ep1, copy_ep1));
+        QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, copy_ep1, QFileInfo(copy_ep1).size()));
+        app_->library.announce(kFrieren);
+        quiet();
+        disk_->takeWindowCalls();
+        frieren.markWatched(2);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(ep1) && !QFile::exists(copy_ep1),
+                                 kDownloadTestTimeout);
+        quiet();
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+    }
+
     // Every UI-thread path that previously called into KnownDisks synchronously stays off the UI
     // thread while the disk sleeps: animeChanged (missGone), taskAdded (away), takeBack, kNoSpace,
     // KnownDisks::learn (symlink), and KeepAhead newly-due works while waiting.
@@ -2936,6 +3006,7 @@ private slots:
             f_.manager->pause(id);
             QCOMPARE(f_.taskOf(id)->state, TaskState::Paused);
         } else if (meanwhile == u"cancel") {
+            app_->pages[kBebop]->cancelDownload(3);
             app_->pages[kBebop]->cancelDownload(3, true);
         }
         QCOMPARE(disk_->answer(), 0);
