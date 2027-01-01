@@ -301,7 +301,7 @@ set_target_properties(library-day-probe PROPERTIES WIN32_EXECUTABLE FALSE)
 # The controls and QML components on their own, as Qt Quick Test cases.
 find_package(Qt6 6.12 REQUIRED COMPONENTS QuickTest)
 qt_add_executable(qml-components-test qml_components_test.cpp support/noninteractive_guard.cpp)
-target_link_libraries(qml-components-test PRIVATE Qt6::Qml Qt6::QuickTest animehub-controls animehub-controlsplugin)
+target_link_libraries(qml-components-test PRIVATE Qt6::Qml Qt6::Quick Qt6::QuickTest animehub-controls animehub-controlsplugin)
 target_compile_definitions(qml-components-test PRIVATE
   QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/qml"
 )
