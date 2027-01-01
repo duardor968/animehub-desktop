@@ -148,6 +148,7 @@ SettingsPage {
                 highlighted: !isHeader && choice.highlightedIndex === index
                 ticked: !isHeader && choice.currentIndex === index
                 hoverEnabled: choice.hoverEnabled && !isHeader
+                font.weight: Font.Normal
                 topPadding: isHeader ? 12 : 8
                 bottomPadding: isHeader ? 4 : 8
                 implicitHeight: isHeader
@@ -190,6 +191,7 @@ SettingsPage {
                         textFormat: Text.PlainText
                         color: Tokens.muted
                         font.pixelSize: Tokens.metaSize
+                        font.weight: Font.Normal
                         wrapMode: Text.Wrap
                         Accessible.ignored: true
                     }
@@ -265,7 +267,7 @@ SettingsPage {
         label: visible ? "Ejecutable de " + playerName : ""
         detail: page.execInfo.detail ?? ""
         detailColor: missing ? Tokens.warning : Tokens.muted
-        sentence: true
+        sentence: page.execInfo.state !== "manual"
 
         Bar {
             Button {

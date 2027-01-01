@@ -179,7 +179,6 @@ public:
     Q_INVOKABLE bool choosePlayerExecutable(const QString& key);
     Q_INVOKABLE bool setPlayerExecutable(const QString& key, const QString& path);
     Q_INVOKABLE void resetPlayerExecutable(const QString& key);
-    Q_INVOKABLE void clearPlayerExecutableError();
     [[nodiscard]] QVariantMap playerSuggestion() const;
     // Looks for the players again: one may have been installed, removed or made the default since.
     // Reproducción calls it when it opens. The system's default is known a moment later.

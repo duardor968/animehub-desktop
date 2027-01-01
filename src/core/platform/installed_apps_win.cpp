@@ -42,7 +42,8 @@ QString associatedProgram(ASSOCF flags, const QString& association) {
 
 std::optional<PlayerId> playerOf(const QString& program) {
     const auto name = QFileInfo(program).fileName().toLower();
-    if (!name.endsWith(u".exe")) {
+    if (!name.endsWith(u".exe") || name.contains(u"setup") || name.contains(u"install") ||
+        name.contains(u"unins")) {
         return std::nullopt;
     }
     if (name == u"mpv.exe") {
@@ -56,10 +57,10 @@ std::optional<PlayerId> playerOf(const QString& program) {
         return PlayerId::PotPlayer;
     }
     // mpc-hc64.exe, mpc-hc.exe, mpc-hc64_nvo.exe (K-Lite)…
-    if (name.startsWith(u"mpc-hc")) {
+    if (name == u"mpc-hc.exe" || (name.startsWith(u"mpc-hc") && !name.startsWith(u"mpc-hc."))) {
         return PlayerId::MpcHc;
     }
-    if (name.startsWith(u"mpc-be")) {
+    if (name == u"mpc-be.exe" || (name.startsWith(u"mpc-be") && !name.startsWith(u"mpc-be."))) {
         return PlayerId::MpcBe;
     }
     return std::nullopt;

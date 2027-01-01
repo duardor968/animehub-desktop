@@ -594,15 +594,6 @@ void AppSettings::resetPlayerExecutable(const QString& key) {
     }
 }
 
-void AppSettings::clearPlayerExecutableError() {
-    if (player_executable_error_.isEmpty() && player_executable_error_key_.isEmpty()) {
-        return;
-    }
-    player_executable_error_.clear();
-    player_executable_error_key_.clear();
-    emit playerExecutableChanged();
-}
-
 QVariantMap AppSettings::playerSuggestion() const {
     const auto current = player();
     if (current == u"system") {
