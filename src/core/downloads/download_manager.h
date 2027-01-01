@@ -148,6 +148,10 @@ public:
     void reconcileConcurrency();
     // Re-evaluates the configured download schedule (e.g. after settings change or wake).
     void evaluateSchedule();
+    // Retries any silent pending JDownloader cancellations immediately (e.g. after JD reconnects
+    // or settings change).
+    void retryPendingJdCancels();
+    [[nodiscard]] int pendingJdCancelCount() const;
 
     // Global queue switch (Start/Pause). Pausing stops active normal native tasks while keeping
     // forced tasks running. Starting resumes paused-with-all normal tasks and optionally overrides
@@ -299,6 +303,9 @@ signals:
     // What the person asked for was not done because it could not be saved. Emitted every time,
     // in place of saveFailed().
     void actionNotSaved();
+    // One or more user-cancelled JDownloader jobs could not reach JDownloader now and were
+    // queued silently to be cancelled on reconnect (coalesced per batch/target).
+    void jdCancelDeferred();
 
 private:
     struct Live {
@@ -337,6 +344,34 @@ private:
         Refused, // the library does not take this video
         Later,   // the database takes no writes now
     };
+    struct PendingJdKey {
+        DownloadEngine engine = DownloadEngine::Native;
+        QString endpoint;
+        QString device;
+        qint64 jobId = 0;
+
+        bool operator==(const PendingJdKey&) const = default;
+    };
+    struct PendingJdTarget {
+        DownloadEngine engine = DownloadEngine::Native;
+        QString endpoint;
+        QString device;
+
+        bool operator==(const PendingJdTarget&) const = default;
+    };
+    struct PendingJdLive {
+        PendingJdCancel item;
+        bool busy = false;
+        bool notifyIfOffline = false;
+        int failures = 0;
+        QDateTime nextAttemptAt;
+    };
+    friend size_t qHash(const PendingJdKey& key, size_t seed) noexcept {
+        return qHashMulti(seed, static_cast<int>(key.engine), key.endpoint, key.device, key.jobId);
+    }
+    friend size_t qHash(const PendingJdTarget& target, size_t seed) noexcept {
+        return qHashMulti(seed, static_cast<int>(target.engine), target.endpoint, target.device);
+    }
 
     // The audio of the work's downloads: its own, or the one the settings ask for.
     [[nodiscard]] api::Audio audioFor(const QString& slug, const DownloadSettings& settings) const;
@@ -386,6 +421,18 @@ private:
     void takeFromJd(qint64 id); // what it has downloaded
     void cancelJd(qint64 id, bool collector = false);
     void cancelled(qint64 id); // JDownloader has nothing of it
+    [[nodiscard]] static PendingJdKey keyOf(const PendingJdCancel& item);
+    [[nodiscard]] static PendingJdTarget targetOf(const PendingJdCancel& item);
+    [[nodiscard]] static PendingJdTarget targetOf(const Task& task);
+    [[nodiscard]] PendingJdCancel pendingCancelFrom(const Task& task, const QDateTime& now) const;
+    void deferTargetJdCancels(const PendingJdTarget& target);
+    void drainPendingJdCancels();
+    void startPendingJdCancel(const PendingJdKey& key);
+    void removePendingJdLinks(const PendingJdKey& key, bool collector);
+    void finishPendingJdCancel(const PendingJdKey& key);
+    void failPendingJdCancel(const PendingJdKey& key, bool offline);
+    void schedulePendingJdCancels();
+    void retryPendingJdCancelsFor(const PendingJdTarget& target);
     void finishTransfer(qint64 id);
     void takeTransfer(qint64 id); // what aria2 has downloaded
     void verifyMega(qint64 id);
@@ -499,7 +546,10 @@ private:
     bool resumeBatch(const QList<qint64>& ids);
     void forceBatch(const QList<qint64>& ids);
     // `forget`: they leave the list too, with `also`, in the same transaction.
-    bool cancelBatch(const QList<qint64>& ids, bool forget, const QList<qint64>& also = {});
+    // `silent`: background withdrawal (never emits jdCancelDeferred()).
+    bool cancelBatch(const QList<qint64>& ids, bool forget, const QList<qint64>& also = {},
+                     bool silent = false);
+    QList<Task> removeBatch(const QList<qint64>& ids, bool silent);
     void announceDismissed(const QList<Task>& tasks);
     [[nodiscard]] QList<qint64> completedOf(const QString& slug,
                                             const QList<double>& numbers) const;
@@ -550,16 +600,23 @@ private:
     QHash<qint64, Live> live_;
     QTimer poll_timer_;
     QTimer jd_poll_timer_;
+    QTimer jd_cancel_timer_;
     QTimer wake_timer_;
     QTimer save_retry_timer_;
     // What the database does not have yet: the state of these tasks, the removal of these rows,
-    // and in the library, the videos of these finished tasks.
+    // pending silent JDownloader cancellations, and in the library, the videos of these finished
+    // tasks.
     QSet<qint64> unsaved_;
     QHash<qint64, Task> undeleted_;
     QHash<qint64, FinishedFile> unrecorded_;
+    QHash<PendingJdKey, PendingJdLive> pending_jd_cancels_;
+    QHash<PendingJdKey, PendingJdCancel> unsaved_jd_cancels_;
+    QHash<PendingJdKey, PendingJdCancel> undeleted_jd_cancels_;
     bool save_failure_reported_ = false;
     // withdraw() waits for JDownloader to let go of these.
     QHash<qint64, QList<Task>> withdrawn_;
+    // removeAll() asked for these handed-over JDownloader tasks to leave the list if offline.
+    QSet<qint64> forgotten_;
     struct Discarded {
         QString slug;
         quint64 search = 0; // the one that looks for its files

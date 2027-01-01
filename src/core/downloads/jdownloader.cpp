@@ -23,19 +23,19 @@ QJsonArray ids(const QList<qint64>& values) {
     return result;
 }
 
-void request(QNetworkAccessManager& network, myjd::Client* cloud, const Task& task,
-             const QString& path, const QJsonArray& params, QObject* context,
-             myjd::Client::Callback<QJsonValue> done) {
-    if (task.engine == DownloadEngine::JDownloaderCloud) {
+void request(QNetworkAccessManager& network, myjd::Client* cloud, DownloadEngine engine,
+             const QString& endpoint_text, const QString& device, const QString& path,
+             const QJsonArray& params, QObject* context, myjd::Client::Callback<QJsonValue> done) {
+    if (engine == DownloadEngine::JDownloaderCloud) {
         if (!cloud) {
             done(std::unexpected(myjd::Failure::WrongCredentials));
             return;
         }
-        cloud->request(task.engineDevice, path, params, context, std::move(done));
+        cloud->request(device, path, params, context, std::move(done));
         return;
     }
-    QUrl endpoint(task.engineEndpoint);
-    if (task.engine != DownloadEngine::JDownloaderLocal || !isLocalEndpoint(endpoint)) {
+    QUrl endpoint(endpoint_text);
+    if (engine != DownloadEngine::JDownloaderLocal || !isLocalEndpoint(endpoint)) {
         done(std::unexpected(myjd::Failure::Protocol));
         return;
     }
@@ -72,6 +72,13 @@ void request(QNetworkAccessManager& network, myjd::Client* cloud, const Task& ta
         }
         done(object.value(u"data"));
     });
+}
+
+void request(QNetworkAccessManager& network, myjd::Client* cloud, const Task& task,
+             const QString& path, const QJsonArray& params, QObject* context,
+             myjd::Client::Callback<QJsonValue> done) {
+    request(network, cloud, task.engine, task.engineEndpoint, task.engineDevice, path, params,
+            context, std::move(done));
 }
 
 QStringList verifiedMedia(const QString& directory) {

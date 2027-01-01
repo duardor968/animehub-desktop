@@ -66,6 +66,30 @@ QString engineKey(DownloadEngine engine) {
     return u"native"_s;
 }
 
+DownloadEngine engineFromKey(QStringView key) {
+    return key == u"jd_local"   ? DownloadEngine::JDownloaderLocal
+           : key == u"jd_cloud" ? DownloadEngine::JDownloaderCloud
+                                : DownloadEngine::Native;
+}
+
+QString encodeLinkIds(const QList<qint64>& ids) {
+    QJsonArray links;
+    for (const auto id : ids) {
+        links.append(id);
+    }
+    return QString::fromUtf8(QJsonDocument(links).toJson(QJsonDocument::Compact));
+}
+
+QList<qint64> decodeLinkIds(const QByteArray& json) {
+    QList<qint64> ids;
+    for (const auto& id : QJsonDocument::fromJson(json).array()) {
+        if (id.toInteger() > 0) {
+            ids.append(id.toInteger());
+        }
+    }
+    return ids;
+}
+
 // What `paused_with_all` says of a paused task: on its own, with the whole queue, or held.
 enum PausedAs { kAlone = 0, kWithAll = 1, kHeld = 2 };
 
@@ -428,7 +452,8 @@ Stored<QList<qint64>> DownloadRepository::remoteTaskIds(const QString& sourceReq
 
 Stored<void> DownloadRepository::write(const QueueWrite& changes) {
     if (changes.changed.isEmpty() && changes.moved.isEmpty() && changes.removed.isEmpty() &&
-        changes.restored.isEmpty() && changes.abandoned.isEmpty() && changes.settled.isEmpty()) {
+        changes.restored.isEmpty() && changes.abandoned.isEmpty() && changes.settled.isEmpty() &&
+        changes.addPendingJdCancels.isEmpty() && changes.removePendingJdCancels.isEmpty()) {
         return {};
     }
     return database_.transaction([&] { return writeRows(changes); });
@@ -479,6 +504,36 @@ Stored<void> DownloadRepository::writeRows(const QueueWrite& changes) {
         !settled) {
         return settled;
     }
+    if (auto queued_jd = each(
+            QStringLiteral("INSERT OR IGNORE INTO jd_pending_cancel "
+                           "(engine, engine_endpoint, engine_device, engine_job_id, "
+                           "engine_link_ids, engine_destination, created_at) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?)"),
+            changes.addPendingJdCancels,
+            [](const PendingJdCancel& item) {
+                return QVariantList{engineKey(item.engine),
+                                    textOrEmpty(item.engineEndpoint),
+                                    textOrEmpty(item.engineDevice),
+                                    item.engineJobId,
+                                    encodeLinkIds(item.engineLinkIds),
+                                    textOrEmpty(item.engineDestination),
+                                    item.createdAt.isValid() ? item.createdAt.toMSecsSinceEpoch()
+                                                             : nowMs()};
+            });
+        !queued_jd) {
+        return queued_jd;
+    }
+    if (auto done_jd = each(
+            QStringLiteral("DELETE FROM jd_pending_cancel WHERE engine = ? AND engine_endpoint = ? "
+                           "AND engine_device = ? AND engine_job_id = ?"),
+            changes.removePendingJdCancels,
+            [](const PendingJdCancel& item) {
+                return QVariantList{engineKey(item.engine), textOrEmpty(item.engineEndpoint),
+                                    textOrEmpty(item.engineDevice), item.engineJobId};
+            });
+        !done_jd) {
+        return done_jd;
+    }
     return each(QLatin1StringView(kRestore), changes.restored, [](const Task& task) {
         return updateBindings(task) + QVariantList{task.slug,
                                                    task.number,
@@ -520,6 +575,27 @@ Stored<QList<AbandonedPartials>> DownloadRepository::abandoned() const {
         left.append({.slug = name.left(slash), .target = name.sliced(slash + 1)});
     }
     return left;
+}
+
+Stored<QList<PendingJdCancel>> DownloadRepository::pendingJdCancels() const {
+    auto rows = database_.run(
+        QStringLiteral("SELECT engine, engine_endpoint, engine_device, engine_job_id, "
+                       "engine_link_ids, engine_destination, created_at FROM jd_pending_cancel "
+                       "ORDER BY id"));
+    if (!rows) {
+        return std::unexpected(rows.error());
+    }
+    QList<PendingJdCancel> pending;
+    while (rows->next()) {
+        pending.append({.engine = engineFromKey(rows->value(0).toString()),
+                        .engineEndpoint = rows->value(1).toString(),
+                        .engineDevice = rows->value(2).toString(),
+                        .engineJobId = rows->value(3).toLongLong(),
+                        .engineLinkIds = decodeLinkIds(rows->value(4).toByteArray()),
+                        .engineDestination = rows->value(5).toString(),
+                        .createdAt = timeAt(rows->value(6))});
+    }
+    return pending;
 }
 
 Stored<QList<Task>> DownloadRepository::all() const {
@@ -608,6 +684,24 @@ Stored<int> DownloadRepository::relocate(const QString& from, const QString& to)
             QStringLiteral(
                 "UPDATE download SET target_path = ?, engine_destination = ? WHERE id = ?"),
             {path, destination, id});
+        if (!updated)
+            return std::unexpected(updated.error());
+    }
+    auto pending_jd =
+        database_.run(QStringLiteral("SELECT id, engine_destination FROM jd_pending_cancel"));
+    if (!pending_jd)
+        return std::unexpected(pending_jd.error());
+    QList<std::pair<qint64, QString>> moved_jd;
+    while (pending_jd->next()) {
+        const auto destination = pending_jd->value(1).toString();
+        if (const auto next = moved(destination); next != destination)
+            moved_jd.append({pending_jd->value(0).toLongLong(), next});
+    }
+    pending_jd->finish();
+    for (const auto& [id, destination] : moved_jd) {
+        auto updated = database_.run(
+            QStringLiteral("UPDATE jd_pending_cancel SET engine_destination = ? WHERE id = ?"),
+            {destination, id});
         if (!updated)
             return std::unexpected(updated.error());
     }

@@ -135,6 +135,20 @@ struct Task {
     bool operator==(const Task&) const = default;
 };
 
+// A handed-over JDownloader job whose user-facing task has already left the visible queue,
+// persisted until JDownloader reconnects and confirms abort + removal.
+struct PendingJdCancel {
+    DownloadEngine engine = DownloadEngine::Native;
+    QString engineEndpoint;
+    QString engineDevice;
+    qint64 engineJobId = 0;
+    QList<qint64> engineLinkIds;
+    QString engineDestination;
+    QDateTime createdAt;
+
+    bool operator==(const PendingJdCancel&) const = default;
+};
+
 // What of the file is downloaded, and its share of the whole: one being checked is all there,
 // whatever of it is decrypted (`bytesDone`).
 [[nodiscard]] inline qint64 downloadedBytes(const Task& task) {

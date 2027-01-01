@@ -76,6 +76,7 @@ const QList<Stays>& whatStays() {
     static const QList<Stays> kStays{
         {QStringLiteral("download"), {}},
         {QStringLiteral("download_request_receipt"), {}},
+        {QStringLiteral("jd_pending_cancel"), {}},
         {QStringLiteral("anilist_account"), {}},
         {QStringLiteral("anilist_pending"), {}},
         {QStringLiteral("anilist_match"),
@@ -115,7 +116,8 @@ storage::Stored<QStringList> objectsOf(const Database& library, const QString& s
 
 const QStringList& queueTables() {
     static const QStringList kTables{QStringLiteral("download"),
-                                     QStringLiteral("download_request_receipt")};
+                                     QStringLiteral("download_request_receipt"),
+                                     QStringLiteral("jd_pending_cancel")};
     return kTables;
 }
 

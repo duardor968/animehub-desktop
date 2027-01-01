@@ -10,6 +10,9 @@ namespace animehub::downloads::jd {
 // never changes JD configuration and refuses non-loopback hosts and redirects.
 // DeviceOffline and the account failures mean the request never reached JDownloader.
 [[nodiscard]] bool isLocalEndpoint(const QUrl& endpoint);
+void request(QNetworkAccessManager& network, myjd::Client* cloud, DownloadEngine engine,
+             const QString& endpoint, const QString& device, const QString& path,
+             const QJsonArray& params, QObject* context, myjd::Client::Callback<QJsonValue> done);
 void request(QNetworkAccessManager& network, myjd::Client* cloud, const Task& task,
              const QString& path, const QJsonArray& params, QObject* context,
              myjd::Client::Callback<QJsonValue> done);

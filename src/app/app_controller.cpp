@@ -392,6 +392,9 @@ AppController::AppController(AppPaths paths, QObject* parent)
     connect(downloads_.get(), &downloads::DownloadManager::saveFailed, this, [this] {
         emit message(QStringLiteral("No se pudo guardar la cola de descargas."), true);
     });
+    connect(downloads_.get(), &downloads::DownloadManager::jdCancelDeferred, this, [this] {
+        emit message(QStringLiteral("Se cancelará también en JDownloader al reconectar"), false);
+    });
     last_max_concurrent_ = settings_->maxConcurrent();
     connect(settings_.get(), &AppSettings::maxConcurrentChanged, this, [this] {
         const int next_concurrent = settings_->maxConcurrent();
@@ -546,6 +549,13 @@ AppController::AppController(AppPaths paths, QObject* parent)
     });
     connect(jdownloader_view_.get(), &JDownloaderView::connectionReady, downloads_view_.get(),
             &DownloadsView::retryWithJdownloader);
+    connect(jdownloader_view_.get(), &JDownloaderView::connectionReady, downloads_.get(),
+            &downloads::DownloadManager::retryPendingJdCancels);
+    for (const auto signal :
+         {&AppSettings::jdownloaderChanged, &AppSettings::jdownloaderDeviceChanged}) {
+        connect(settings_.get(), signal, downloads_.get(),
+                &downloads::DownloadManager::retryPendingJdCancels);
+    }
     library_anime_ = std::make_unique<AnimeView>(services);
     catalog_anime_ = std::make_unique<AnimeView>(services);
     up_next_view_ = std::make_unique<UpNextView>(*library_, *downloads_, *player_);

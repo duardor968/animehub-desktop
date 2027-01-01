@@ -255,6 +255,21 @@ CREATE TABLE anilist_account (
     expired  INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 )sql",
+    // Handed-over JDownloader jobs cancelled while JDownloader was unreachable: drained silently
+    // once JDownloader reconnects without remaining in the visible download queue.
+    R"sql(
+CREATE TABLE jd_pending_cancel (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    engine             TEXT NOT NULL,
+    engine_endpoint    TEXT NOT NULL DEFAULT '',
+    engine_device      TEXT NOT NULL DEFAULT '',
+    engine_job_id      INTEGER NOT NULL,
+    engine_link_ids    TEXT NOT NULL DEFAULT '[]',
+    engine_destination TEXT NOT NULL DEFAULT '',
+    created_at         INTEGER NOT NULL,
+    UNIQUE(engine, engine_endpoint, engine_device, engine_job_id)
+) STRICT;
+)sql",
 };
 
 // Tries `attempt` for a moment: an antivirus or a sync program may hold a file just written.

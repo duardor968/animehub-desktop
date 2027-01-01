@@ -27,6 +27,9 @@ struct QueueWrite {
     // each, `download.partial/<slug>/<target>`.
     QList<AbandonedPartials> abandoned;
     QList<AbandonedPartials> settled;
+    // Handed-over JDownloader jobs to cancel silently on reconnect, and those already confirmed.
+    QList<PendingJdCancel> addPendingJdCancels;
+    QList<PendingJdCancel> removePendingJdCancels;
 };
 
 // The persistent download queue. It never stores URLs or link keys: a resumed task resolves its
@@ -75,6 +78,7 @@ public:
     // Whether the database takes writes at this moment, without waiting for a lock.
     [[nodiscard]] bool canWrite();
     [[nodiscard]] Stored<QList<AbandonedPartials>> abandoned() const; // see QueueWrite
+    [[nodiscard]] Stored<QList<PendingJdCancel>> pendingJdCancels() const;
     // Active first in queue order, then finished ones, newest first.
     [[nodiscard]] Stored<QList<Task>> all() const;
     [[nodiscard]] Stored<std::optional<Task>> task(qint64 id) const;

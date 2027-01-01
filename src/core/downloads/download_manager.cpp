@@ -206,6 +206,8 @@ DownloadManager::DownloadManager(Services services, std::function<DownloadSettin
     connect(&poll_timer_, &QTimer::timeout, this, &DownloadManager::poll);
     jd_poll_timer_.setInterval(services_.jdPollInterval);
     connect(&jd_poll_timer_, &QTimer::timeout, this, &DownloadManager::pollJdTasks);
+    jd_cancel_timer_.setSingleShot(true);
+    connect(&jd_cancel_timer_, &QTimer::timeout, this, &DownloadManager::drainPendingJdCancels);
     wake_timer_.setSingleShot(true);
     connect(&wake_timer_, &QTimer::timeout, this, &DownloadManager::pump);
     save_retry_timer_.setSingleShot(true);
@@ -261,10 +263,29 @@ void DownloadManager::start(bool transfers) {
     started_ = true;
     transfers_enabled_ = transfers;
     Plan plan;
+    QList<PendingJdCancel> migrated_jd_cancels;
     if (auto all = services_.repository.all()) {
         const auto now = currentUtcTime();
         for (auto task : *all) {
             bool changed = false;
+            // Migrate legacy tasks left stuck in Failed + Cancelación pendiente before silent
+            // offline JD cancellation existed: remove them visibly and drain silently on reconnect.
+            if (transfers_enabled_ && task.state == TaskState::Failed && task.beingCancelled() &&
+                task.engineJobId > 0 && task.again == Again::No) {
+                migrated_jd_cancels.append(pendingCancelFrom(task, now));
+                task.engineSubmission.clear();
+                task.engineJobId = 0;
+                task.engineLinkIds.clear();
+                task.enginePhase.clear();
+                task.state = TaskState::Cancelled;
+                task.held = false;
+                task.forced = false;
+                task.bytesPerSecond = 0;
+                task.issue = TaskIssue::None;
+                task.issueDetail.clear();
+                task.finishedAt = now;
+                changed = true;
+            }
             // Nothing transfers after a restart: what was in progress goes back in line.
             if (transfers_enabled_ &&
                 (task.state == TaskState::Resolving || task.state == TaskState::Downloading ||
@@ -314,7 +335,29 @@ void DownloadManager::start(bool transfers) {
                 std::ranges::sort(episodes, {}, &Task::number);
             }
         });
-        storeAll(plan.tasks.values(), false);
+        if (!migrated_jd_cancels.isEmpty()) {
+            keep({.changed = plan.tasks.values(), .addPendingJdCancels = migrated_jd_cancels});
+            for (const auto& task : std::as_const(plan.tasks)) {
+                tasks_[task.id] = task;
+                syncEpisodeIndex(task);
+            }
+            syncForcedActiveCount(false);
+        } else {
+            storeAll(plan.tasks.values(), false);
+        }
+        if (auto pending = services_.repository.pendingJdCancels()) {
+            for (const auto& item : *pending) {
+                pending_jd_cancels_.insert(keyOf(item), PendingJdLive{.item = item});
+            }
+        } else {
+            qWarning("download queue: %s", qPrintable(pending.error().message));
+        }
+        for (const auto& item : std::as_const(migrated_jd_cancels)) {
+            const auto key = keyOf(item);
+            if (!pending_jd_cancels_.contains(key)) {
+                pending_jd_cancels_.insert(key, PendingJdLive{.item = item});
+            }
+        }
         disks_.start(settings_().directory);
     }
     syncForcedActiveCount(false);
@@ -370,6 +413,9 @@ void DownloadManager::start(bool transfers) {
     }
     *late = true;
     pump();
+    if (!pending_jd_cancels_.isEmpty()) {
+        drainPendingJdCancels();
+    }
 }
 
 // A file of its name on another disk is not its own.
@@ -400,6 +446,7 @@ void DownloadManager::shutdown(std::function<void()> done, bool save_session) {
     disks_.requests().drop();
     poll_timer_.stop();
     jd_poll_timer_.stop();
+    jd_cancel_timer_.stop();
     wake_timer_.stop();
     save_retry_timer_.stop();
     bool had_native_transfer = false;
@@ -2498,6 +2545,7 @@ bool DownloadManager::reachable(const QString& directory) {
 void DownloadManager::fail(qint64 id, TaskIssue issue, const QString& detail) {
     ++live_[id].generation;
     withdrawn_.remove(id); // JDownloader may still have it: the person is told
+    forgotten_.remove(id);
     if (issue == TaskIssue::Storage || issue == TaskIssue::NoSpace) {
         onceItsDiskAnswers(id, QStringLiteral("fail"), [=, this] {
             if (!leftWithItsDisk(id)) {
@@ -2632,7 +2680,8 @@ bool DownloadManager::recordPending(const QString& slug, double number) const {
 }
 
 bool DownloadManager::savesPending() const {
-    return !unsaved_.isEmpty() || !undeleted_.isEmpty() || !unrecorded_.isEmpty();
+    return !unsaved_.isEmpty() || !undeleted_.isEmpty() || !unrecorded_.isEmpty() ||
+           !unsaved_jd_cancels_.isEmpty() || !undeleted_jd_cancels_.isEmpty();
 }
 
 Stored<void> DownloadManager::write(const QueueWrite& changes) {
@@ -2659,6 +2708,12 @@ void DownloadManager::markWritten(const QueueWrite& changes) {
     for (const auto id : changes.removed) {
         undeleted_.remove(id);
     }
+    for (const auto& item : changes.addPendingJdCancels) {
+        unsaved_jd_cancels_.remove(keyOf(item));
+    }
+    for (const auto& item : changes.removePendingJdCancels) {
+        undeleted_jd_cancels_.remove(keyOf(item));
+    }
     if (!savesPending()) {
         save_retry_timer_.stop();
         save_failure_reported_ = false;
@@ -2666,7 +2721,8 @@ void DownloadManager::markWritten(const QueueWrite& changes) {
 }
 
 void DownloadManager::keep(const QueueWrite& changes) {
-    if (changes.changed.isEmpty() && changes.removed.isEmpty()) {
+    if (changes.changed.isEmpty() && changes.removed.isEmpty() &&
+        changes.addPendingJdCancels.isEmpty() && changes.removePendingJdCancels.isEmpty()) {
         return;
     }
     // A video the library does not have yet is not finished for the database either.
@@ -2687,6 +2743,17 @@ void DownloadManager::hold(const QueueWrite& changes, const QString& reason) {
     for (const auto id : changes.removed) {
         unsaved_.remove(id);
         undeleted_.insert(id, tasks_.value(id));
+    }
+    for (const auto& item : changes.addPendingJdCancels) {
+        const auto key = keyOf(item);
+        undeleted_jd_cancels_.remove(key);
+        unsaved_jd_cancels_.insert(key, item);
+    }
+    for (const auto& item : changes.removePendingJdCancels) {
+        const auto key = keyOf(item);
+        if (!unsaved_jd_cancels_.remove(key)) {
+            undeleted_jd_cancels_.insert(key, item);
+        }
     }
     scheduleFlush();
     if (!std::exchange(save_failure_reported_, true)) {
@@ -2719,7 +2786,9 @@ void DownloadManager::flush(bool wait) {
         }
     }
     // Their state now, which may have moved on since the save that failed.
-    QueueWrite pending{.removed = undeleted_.keys()};
+    QueueWrite pending{.removed = undeleted_.keys(),
+                       .addPendingJdCancels = unsaved_jd_cancels_.values(),
+                       .removePendingJdCancels = undeleted_jd_cancels_.values()};
     if (!undeleted_.isEmpty()) {
         for (const auto& [target, left] : discarded_.asKeyValueRange()) {
             pending.abandoned.append({.slug = left.slug, .target = target});
@@ -2731,8 +2800,10 @@ void DownloadManager::flush(bool wait) {
             pending.changed.append(*it);
         }
     }
-    if (const auto saved = write(pending, wait);
-        !saved && pending.changed.size() + pending.removed.size() > 1) {
+    const auto total_ops = pending.changed.size() + pending.removed.size() +
+                           pending.addPendingJdCancels.size() +
+                           pending.removePendingJdCancels.size();
+    if (const auto saved = write(pending, wait); !saved && total_ops > 1) {
         qWarning("download queue: %s", qPrintable(saved.error().message));
         // One row that cannot be saved does not hold back the rest.
         for (const auto& task : std::as_const(pending.changed)) {
@@ -2740,6 +2811,12 @@ void DownloadManager::flush(bool wait) {
         }
         for (const auto id : std::as_const(pending.removed)) {
             (void)write({.removed = {id}}, false);
+        }
+        for (const auto& item : std::as_const(pending.addPendingJdCancels)) {
+            (void)write({.addPendingJdCancels = {item}}, false);
+        }
+        for (const auto& item : std::as_const(pending.removePendingJdCancels)) {
+            (void)write({.removePendingJdCancels = {item}}, false);
         }
     }
     if (stopping_) {
@@ -3435,7 +3512,7 @@ void DownloadManager::planResume(Plan& plan, qint64 id) const {
 
 void DownloadManager::cancel(qint64 id) {
     const auto it = tasks_.constFind(id);
-    if (it == tasks_.cend() || finished(it->state)) {
+    if (it == tasks_.cend() || !inLine(*it)) {
         return;
     }
     if (cancelBatch({id}, false)) {
@@ -3443,12 +3520,12 @@ void DownloadManager::cancel(qint64 id) {
     }
 }
 
-bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
-                                  const QList<qint64>& also) {
+bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget, const QList<qint64>& also,
+                                  bool silent) {
     if (!transfers_enabled_) {
         return false;
     }
-    enum class CancelKind { Native, JdDefer, JdAbort };
+    enum class CancelKind { Native, JdDefer, JdAbort, JdPending };
     struct PlannedCancel {
         Task task;
         CancelKind kind = CancelKind::Native;
@@ -3473,12 +3550,62 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
         given_up.append(next);
         if (next.handedOver()) {
             next.again = Again::No;
-            const bool busy_or_unconfirmed =
-                next.engineJobId <= 0 || (live_.contains(id) && live_.value(id).jdBusy);
-            next.enginePhase = busy_or_unconfirmed ? QStringLiteral("cancel_requested")
-                                                   : QStringLiteral("cancelling");
-            planned.append(
-                {next, busy_or_unconfirmed ? CancelKind::JdDefer : CancelKind::JdAbort, false});
+            const bool busy = live_.contains(id) && live_.value(id).jdBusy;
+            if (next.engineJobId <= 0 && !busy) {
+                // Dead unconfirmed submission with no addLinks in flight: nothing to send to JD.
+                next.engineSubmission.clear();
+                next.engineJobId = 0;
+                next.engineLinkIds.clear();
+                next.enginePhase.clear();
+                next.state = TaskState::Cancelled;
+                next.held = false;
+                next.forced = false;
+                next.bytesPerSecond = 0;
+                next.issue = TaskIssue::None;
+                next.issueDetail.clear();
+                next.finishedAt = now;
+                planned.append({next, CancelKind::Native, true});
+                if (forget) {
+                    changes.removed.append(id);
+                    continue;
+                }
+            } else if (next.engineJobId > 0 &&
+                       (next.state == TaskState::Failed ||
+                        (next.state == TaskState::Waiting && next.issue == TaskIssue::Engine))) {
+                // Already failed or waiting on JD offline: vanish from visible Descargas at once
+                // and drain abort + removeLinks silently (notifying only if JD is still offline).
+                changes.addPendingJdCancels.append(pendingCancelFrom(next, now));
+                next.engineSubmission.clear();
+                next.engineJobId = 0;
+                next.engineLinkIds.clear();
+                next.enginePhase.clear();
+                next.state = TaskState::Cancelled;
+                next.held = false;
+                next.forced = false;
+                next.bytesPerSecond = 0;
+                next.issue = TaskIssue::None;
+                next.issueDetail.clear();
+                next.finishedAt = now;
+                planned.append({next, CancelKind::JdPending, false});
+                if (forget) {
+                    changes.removed.append(id);
+                    continue;
+                }
+            } else {
+                const bool defer = next.engineJobId <= 0 || busy;
+                if (forget) {
+                    forgotten_.insert(id);
+                }
+                next.enginePhase =
+                    defer ? QStringLiteral("cancel_requested") : QStringLiteral("cancelling");
+                if (!defer && next.state != TaskState::Downloading) {
+                    next.state = TaskState::Downloading;
+                    next.issue = TaskIssue::None;
+                    next.issueDetail.clear();
+                    next.retryAt = {};
+                }
+                planned.append({next, defer ? CancelKind::JdDefer : CancelKind::JdAbort, false});
+            }
         } else {
             const bool has_staging = next.engine != DownloadEngine::Native;
             next.state = TaskState::Cancelled;
@@ -3504,11 +3631,24 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
         tasks_[item.task.id] = item.task;
         syncEpisodeIndex(tasks_[item.task.id]);
     }
+    const bool queued_pending_jd = !changes.addPendingJdCancels.isEmpty();
+    for (const auto& pending : std::as_const(changes.addPendingJdCancels)) {
+        const auto key = keyOf(pending);
+        auto& live = pending_jd_cancels_[key];
+        live.item = pending;
+        live.notifyIfOffline = live.notifyIfOffline || !silent;
+        live.failures = 0;
+        live.nextAttemptAt = {};
+    }
     QList<AbandonedPartials> discarded;
     for (const auto& item : planned) {
         const auto id = item.task.id;
         switch (item.kind) {
         case CancelKind::JdDefer:
+            break;
+        case CancelKind::JdPending:
+            live_.remove(id);
+            forgotten_.remove(id);
             break;
         case CancelKind::JdAbort:
             live_[id].jdBusy = true;
@@ -3550,6 +3690,9 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
     dropRows(changes.removed);
     syncForcedActiveCount();
     announceDismissed(given_up);
+    if (queued_pending_jd) {
+        drainPendingJdCancels();
+    }
     return true;
 }
 
@@ -3564,6 +3707,10 @@ void DownloadManager::announceDismissed(const QList<Task>& tasks) {
 }
 
 QList<Task> DownloadManager::removeAll(const QList<qint64>& ids) {
+    return removeBatch(ids, false);
+}
+
+QList<Task> DownloadManager::removeBatch(const QList<qint64>& ids, bool silent) {
     if (!transfers_enabled_) {
         return {};
     }
@@ -3577,7 +3724,7 @@ QList<Task> DownloadManager::removeAll(const QList<qint64>& ids) {
             continue;
         }
         before.append(*it);
-        if (!finished(it->state)) {
+        if (!finished(it->state) || (it->state == TaskState::Failed && it->handedOver())) {
             unfinished.append(id);
             continue;
         }
@@ -3589,7 +3736,7 @@ QList<Task> DownloadManager::removeAll(const QList<qint64>& ids) {
     if (before.isEmpty()) {
         return {};
     }
-    cancelBatch(unfinished, true, done);
+    cancelBatch(unfinished, true, done, silent);
     announceDismissed(given_up);
     pump();
     return before;
@@ -3669,7 +3816,7 @@ int DownloadManager::putBack(const QList<Task>& tasks) {
 
 void DownloadManager::withdraw(const QList<qint64>& ids, const QList<Task>& replaced) {
     auto back = replaced;
-    const auto before = removeAll(ids);
+    const auto before = removeBatch(ids, true);
     for (const auto& task : before) {
         if (!tasks_.contains(task.id)) {
             continue;
@@ -3693,6 +3840,7 @@ bool DownloadManager::askAgain(qint64 id, TaskOrigin origin, bool held, bool for
         return false;
     }
     withdrawn_.remove(id);
+    forgotten_.remove(id);
     if (task.again == Again::No || origin == TaskOrigin::Manual) {
         task.origin = origin;
     }
@@ -3703,6 +3851,7 @@ bool DownloadManager::askAgain(qint64 id, TaskOrigin origin, bool held, bool for
 
 void DownloadManager::cancelled(qint64 id) {
     auto& task = tasks_[id];
+    forgotten_.remove(id);
     if (const auto again = std::exchange(task.again, Again::No); again != Again::No) {
         releaseJd(id);
         live_.remove(id);
@@ -3839,6 +3988,7 @@ void DownloadManager::dropRows(const QList<qint64>& ids) {
         }
         unsaved_.remove(id);
         live_.remove(id);
+        forgotten_.remove(id);
     }
     for (const auto id : ids) {
         emit taskRemoved(id);
