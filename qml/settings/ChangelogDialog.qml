@@ -56,6 +56,7 @@ ModalDialog {
             Accessible.name: "Versiones"
             Keys.onPressed: event => notes.turnPage(event)
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
+            WheelScroll {}
 
             delegate: ItemDelegate {
                 id: version
@@ -200,6 +201,12 @@ ModalDialog {
             ScrollBar.vertical: ScrollBar {
                 policy: ScrollBar.AlwaysOn
                 onPressedChanged: if (pressed) glide.stop()
+            }
+            WheelScroll {
+                onWheeled: {
+                    glide.stop()
+                    notes.follow()
+                }
             }
 
             Glide {

@@ -39,6 +39,7 @@ ModalDialog {
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             ScrollBar.vertical: ScrollBar { rightPadding: 0 }
+            WheelScroll {}
 
             TextEdit {
                 id: editor

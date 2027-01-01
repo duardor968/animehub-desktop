@@ -12,7 +12,13 @@ T.ScrollView {
 
     // It stops at its ends, as every list of the app. Not a Binding: asking for the page before it is
     // whole leaves the bars without it.
-    Component.onCompleted: (contentItem as Flickable).boundsBehavior = Flickable.StopAtBounds
+    Component.onCompleted: {
+        const flickable = contentItem as Flickable
+        if (flickable) {
+            flickable.boundsBehavior = Flickable.StopAtBounds
+            wheelScroll.parent = flickable
+        }
+    }
 
     ScrollBar.vertical: ScrollBar {
         id: vertical
@@ -21,6 +27,11 @@ T.ScrollView {
         y: control.topPadding
         height: control.availableHeight
         active: control.ScrollBar.horizontal.active
+
+        WheelScroll {
+            id: wheelScroll
+            scrollBar: vertical
+        }
 
         HoverHandler {
             parent: control

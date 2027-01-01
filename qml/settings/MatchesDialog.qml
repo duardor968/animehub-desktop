@@ -92,6 +92,7 @@ ModalDialog {
             Accessible.role: Accessible.List
             Accessible.name: "Animes de tu biblioteca"
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
+            WheelScroll {}
 
             delegate: ItemDelegate {
                 id: match
@@ -206,6 +207,7 @@ ModalDialog {
             Accessible.role: Accessible.List
             Accessible.name: "Animes de AniList"
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
+            WheelScroll {}
 
             delegate: ItemDelegate {
                 id: answer

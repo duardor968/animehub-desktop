@@ -135,6 +135,7 @@ ModalDialog {
                     Accessible.role: Accessible.List
                     Accessible.name: "Categorías"
                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
+                    WheelScroll {}
 
                     delegate: ItemDelegate {
                         id: navItem

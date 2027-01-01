@@ -74,6 +74,7 @@ Item {
         acceptedButtons: Qt.NoButton
         clip: true
         ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
+        WheelScroll {}
     }
 
     // It goes with the page, fading: the rows come up over the plain canvas.

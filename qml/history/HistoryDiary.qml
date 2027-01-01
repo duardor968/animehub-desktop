@@ -67,6 +67,7 @@ Item {
         reuseItems: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
+        WheelScroll { onWheeled: list.toEnd = false }
         activeFocusOnTab: true
         highlightFollowsCurrentItem: false
         Accessible.role: Accessible.List

@@ -295,6 +295,13 @@ ModalDialog {
             keyNavigationEnabled: false
             highlightFollowsCurrentItem: false
             ScrollBar.vertical: ScrollBar {}
+            WheelScroll {
+                id: wheelScroll
+                onWheeled: {
+                    if (!animating && pointer.hovered)
+                        root.search.touch(list.indexAt(pointer.point.position.x, pointer.point.position.y + list.contentY))
+                }
+            }
             Accessible.role: Accessible.List
             Accessible.name: "Resultados"
             Component.onCompleted: currentIndex = root.search.current
@@ -311,7 +318,7 @@ ModalDialog {
                     at = hovered ? Qt.point(now.x, now.y) : Qt.point(-1, -1)
                 }
                 // Or the wheel, that takes another row under it.
-                readonly property bool scrolling: list.moving
+                readonly property bool scrolling: list.moving || wheelScroll.animating
                 onScrollingChanged: {
                     if (!scrolling && hovered)
                         root.search.touch(list.indexAt(point.position.x, point.position.y + list.contentY))

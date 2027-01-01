@@ -49,6 +49,7 @@ ListView {
     signal menuRequested(var row, Item anchor)
 
     function toStart() {
+        wheelScroll.cancelAnimation()
         cancelFlick()
         forceLayout()
         contentY = originY
@@ -77,6 +78,7 @@ ListView {
     highlightFollowsCurrentItem: false
     Accessible.name: "Animes"
     ScrollBar.vertical: ScrollBar { topPadding: root.pinnedTop + 3 }
+    WheelScroll { id: wheelScroll }
 
     component Figure: Label {
         anchors.verticalCenter: parent?.verticalCenter

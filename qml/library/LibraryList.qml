@@ -350,6 +350,7 @@ Item {
             highlightFollowsCurrentItem: false
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
+            WheelScroll {}
             Accessible.name: "Biblioteca"
             Component.onCompleted: root.syncCurrent(false)
 

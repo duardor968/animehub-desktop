@@ -19,6 +19,7 @@ ListView {
     Keys.onUpPressed: flick(0, 700)
     Keys.onDownPressed: flick(0, -700)
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
+    WheelScroll {}
     Accessible.role: Accessible.List
 
     delegate: WorkLine {

@@ -119,6 +119,7 @@ T.ComboBox {
             highlightMoveDuration: 0
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
+            WheelScroll {}
         }
         background: Surface {}
     }

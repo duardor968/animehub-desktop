@@ -307,6 +307,7 @@ Item {
         Accessible.role: Accessible.List
         Accessible.name: "Lista de reproducción"
         ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
+        WheelScroll {}
         // At its top it stays there when what is over the rows takes another height.
         property bool started: true
         onOriginYChanged: {

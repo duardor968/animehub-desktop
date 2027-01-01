@@ -109,6 +109,7 @@ Item {
         flickableDirection: Flickable.VerticalFlick
         acceptedButtons: Qt.NoButton
         ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
+        WheelScroll {}
 
         Column {
             id: column

@@ -451,6 +451,7 @@ Item {
             Qt.callLater(makeRoom)
         }
         ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
+        WheelScroll {}
 
         // Under the last row there is room for the bar of the chosen ones. As the bar goes that stays
         // for as long as it is on view: nothing moves for it.

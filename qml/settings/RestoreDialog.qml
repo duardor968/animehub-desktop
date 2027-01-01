@@ -86,6 +86,7 @@ ModalDialog {
             Accessible.role: Accessible.List
             Accessible.name: "Copias"
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
+            WheelScroll {}
 
             delegate: ItemDelegate {
                 id: copy

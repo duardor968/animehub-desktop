@@ -29,6 +29,7 @@ GridView {
     signal menuRequested(var row, Item anchor)
 
     function toStart() {
+        wheelScroll.cancelAnimation()
         cancelFlick()
         forceLayout()
         contentY = originY
@@ -74,6 +75,7 @@ GridView {
     highlightFollowsCurrentItem: false
     Accessible.name: "Animes"
     ScrollBar.vertical: ScrollBar { id: bar; topPadding: Tokens.topBarHeight + 3 }
+    WheelScroll { id: wheelScroll }
 
     readonly property GridPlace place: GridPlace {
         view: root

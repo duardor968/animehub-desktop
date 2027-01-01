@@ -49,6 +49,7 @@ Item {
         Qt.callLater(settle) // once its works are there
     }
     function settle() {
+        wheelScroll.cancelAnimation()
         works.cancelFlick()
         works.forceLayout()
         const end = Math.max(0, works.contentHeight + works.bottomMargin - works.height)
@@ -261,6 +262,7 @@ Item {
         highlightFollowsCurrentItem: false
         Accessible.name: "Animes de la franquicia"
         ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
+        WheelScroll { id: wheelScroll }
 
         // One comes in, another goes out, and the rest glide to their place.
         add: Transition {

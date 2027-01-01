@@ -628,11 +628,8 @@ Item {
             topPadding: page.clear + 3
             onPressedChanged: if (pressed) page.moved()
         }
-        WheelHandler {
-            // Only to know: the list scrolls by itself.
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            blocking: false
-            onWheel: {
+        WheelScroll {
+            onWheeled: {
                 page.moved()
                 page.sought = -1
             }

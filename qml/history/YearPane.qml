@@ -33,6 +33,7 @@ Flickable {
     contentHeight: column.y + column.height + 40
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar { topPadding: root.topInset }
+    WheelScroll {}
 
     // It stays where it is and goes as the page moves, as on an anime's page.
     Backdrop {

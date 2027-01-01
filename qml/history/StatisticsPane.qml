@@ -55,6 +55,7 @@ Flickable {
     boundsBehavior: Flickable.StopAtBounds
     clip: true
     ScrollBar.vertical: ScrollBar { topPadding: root.topInset }
+    WheelScroll {}
 
     Column {
         id: column

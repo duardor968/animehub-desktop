@@ -51,5 +51,6 @@ qt_add_qml_module(animehub-controls
     ToolButton.qml
     ToolTip.qml
     Veil.qml
+    WheelScroll.qml
 )
 target_link_libraries(animehub-controls PRIVATE Qt6::Quick Qt6::QuickControls2)

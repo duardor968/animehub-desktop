@@ -372,6 +372,10 @@ Item {
             policy: ScrollBar.AlwaysOn
             onPressedChanged: if (!pressed) list.scrolled = !list.atYBeginning
         }
+        WheelScroll {
+            onWheeled: list.scrolled = animating || !list.atYBeginning
+            onAnimatingChanged: if (!animating) list.scrolled = !list.atYBeginning
+        }
         Accessible.role: Accessible.List
         Accessible.name: "Animes por lo que ocupan"
 

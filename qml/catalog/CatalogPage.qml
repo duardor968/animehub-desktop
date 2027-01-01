@@ -368,8 +368,10 @@ StackView {
             highlightFollowsCurrentItem: false
             Accessible.name: "Catálogo"
             ScrollBar.vertical: ScrollBar { topPadding: toolbar.height + 3 }
+            WheelScroll { id: wheelScroll }
 
             function toStart() {
+                wheelScroll.cancelAnimation()
                 cancelFlick()
                 forceLayout()
                 contentY = originY - topMargin

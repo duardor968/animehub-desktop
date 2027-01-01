@@ -52,8 +52,9 @@ Item {
     // How many pages of cards are kept ready on each side, with their pictures: none until the row
     // has settled, then the next one, and more once it moves, so that what was seen is still there.
     property int ahead: 0
-    // Which way the wheel took it.
+    // Which way the wheel took it, and sticky latch so fast Precision Touchpad frames hitting ±120 stay continuous.
     property bool forwards: true
+    property double highResUntilMs: 0
     // How wide what goes beside the title can be with the title whole.
     readonly property real actionsRoom: width - titleLabel.Layout.maximumWidth
                                         - (countLabel.visible ? countLabel.implicitWidth + heading.spacing : 0)
@@ -84,13 +85,16 @@ Item {
     function page(step) { show(first + step * columns, true) }
     // A turn of the wheel, 120 a notch and forwards below 0. What comes in smaller parts (fingers, a
     // wheel without notches) takes the row with it, `pixels` if it says how many.
-    function turn(angle, pixels) {
-        if (angle === 0 && pixels === 0) // the fingers up
+    function turn(angle, pixels, dualAxis = false) {
+        if ((angle === 0 && pixels === 0) || stride <= 0) // the fingers up, or not laid out yet
             return
-        if (pixels === 0 && angle % 120 === 0) {
+        const now = Date.now()
+        const highRes = pixels !== 0 || (Math.abs(angle) % 120 !== 0) || dualAxis || (now <= highResUntilMs)
+        if (!highRes) {
             show(first - angle / 120, true)
             return
         }
+        highResUntilMs = now + 240
         const by = -(pixels || angle * 100 / 120) / stride
         ahead = 3
         forwards = by > 0
@@ -99,6 +103,7 @@ Item {
     }
     // Let go between two cards: on to the next one, as far as the speed it has takes it.
     function letGo() {
+        highResUntilMs = 0
         if (glide.goal !== first)
             show(Math.round(glide.goal + glide.speed * 150 + (forwards ? 0.3 : -0.3)), true)
     }
@@ -200,8 +205,12 @@ Item {
         // What fingers also do up or down goes on to the page.
         blocking: false
         onWheel: event => {
-            if (Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y))
-                root.turn(event.angleDelta.x, event.pixelDelta.x)
+            const hasPixel = event.pixelDelta.x !== 0 || event.pixelDelta.y !== 0
+            const horizontal = hasPixel
+                ? Math.abs(event.pixelDelta.x) > Math.abs(event.pixelDelta.y)
+                : Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y)
+            if (horizontal)
+                root.turn(event.angleDelta.x, event.pixelDelta.x, event.angleDelta.x !== 0 && event.angleDelta.y !== 0)
         }
     }
 

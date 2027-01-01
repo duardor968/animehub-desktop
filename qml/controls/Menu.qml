@@ -40,6 +40,7 @@ T.Menu {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
+        WheelScroll {}
     }
 
     background: Surface { implicitWidth: 232 }

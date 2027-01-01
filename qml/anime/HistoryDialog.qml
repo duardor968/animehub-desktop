@@ -27,6 +27,7 @@ ModalDialog {
         Accessible.role: Accessible.List
         Accessible.name: root.title
         ScrollBar.vertical: ScrollBar {}
+        WheelScroll {}
 
         section.property: "day"
         section.delegate: Label {
