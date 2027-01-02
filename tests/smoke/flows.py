@@ -7050,6 +7050,203 @@ def catalog_return_layout(app):
     )
 
 
+@flow("hero-copy-poster")
+def hero_copy_poster(app):
+    """AnimeHero and FranchisePage show balanced posters with >= 20 px clearance under the back
+    control and a discreet copyTitleButton beside the last title line that works by pointer and
+    keyboard without overflowing its container."""
+    long_title = "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
+    long_franchise_title = "Archivo completo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
+    copy_btn = {"name": "copyTitleButton"}
+
+    def hide_toast():
+        if app.sees(type="Toast"):
+            app.js("hide()", type="Toast")
+
+    def expect_box_size(box, width, height, label):
+        expect(
+            abs(box[2] - width) <= 1 and abs(box[3] - height) <= 1,
+            f"{label} size {width}x{height}, not {box[2]:.1f}x{box[3]:.1f}",
+        )
+
+    def expect_copy_inside(container_box, label):
+        found = app.find(**copy_btn)
+        expect(len(found) == 1 and found[0]["shown"], f"{label} copyTitleButton shown, not {found}")
+        box = found[0]["box"]
+        expect_box_size(box, 32, 32, f"{label} copyTitleButton")
+        expect(
+            box[0] >= container_box[0] - 1 and box[0] + box[2] <= container_box[0] + container_box[2] + 1,
+            f"{label} copyTitleButton stays inside container: btn={box}, container={container_box}",
+        )
+        return box
+
+    # 1. AnimePage roomy (1366x768) — 1-line title, poster 196x278, >= 20 px clearance, click copy.
+    app.js("window.width = 1366; window.height = 768")
+    app.settle()
+    app.anime("Hoshikuzu Ferry")
+    hero_box = app.find(type="AnimeHero")[0]["box"]
+    poster_box = app.find(type="Picture", in_={"type": "AnimeHero"})[0]["box"]
+    back_box = app.find(type="BackLink", in_={"type": "AnimeHero"})[0]["box"]
+    expect_box_size(poster_box, 196, 278, "roomy AnimePage poster")
+    clearance = poster_box[1] - (back_box[1] + back_box[3])
+    expect(clearance >= 19.5, f"AnimePage back clearance >= 20 px, got {clearance:.1f}")
+    btn_box = expect_copy_inside(hero_box, "roomy AnimePage 1-line")
+    title_box = app.find(name="pageTitle")[0]["box"]
+    expect(btn_box[0] > title_box[0], f"copyTitleButton right of title: btn={btn_box}, title={title_box}")
+    expect(not app.js("copiedJustNow", type="AnimeHero"), "copiedJustNow starts false")
+
+    app.click(**copy_btn)
+    app.until("toast confirms title copied", lambda: app.sees("Título copiado", type="Toast"))
+    expect(app.send("clipboard") == "Hoshikuzu Ferry", f"clipboard has exact title, not {app.send('clipboard')!r}")
+    expect(app.js("copiedJustNow", type="AnimeHero"), "copiedJustNow turns true on click")
+    expect(
+        "e73e" in str(app.js("icon.source", **copy_btn)),
+        f"icon switches to check on copy, not {app.js('icon.source', **copy_btn)}",
+    )
+    expect(
+        abs(app.js("opacity", **copy_btn) - 1.0) < 0.02,
+        f"copy button full opacity while copied, not {app.js('opacity', **copy_btn)}",
+    )
+
+    # 2. Navigating to another anime resets copiedJustNow immediately; 2-line elided title + keyboard activation.
+    app.anime(long_title)
+    expect(not app.js("copiedJustNow", type="AnimeHero"), "slug change resets copiedJustNow immediately")
+    expect(
+        "e8c8" in str(app.js("icon.source", **copy_btn)),
+        f"icon returns to copy on slug change, not {app.js('icon.source', **copy_btn)}",
+    )
+    long_hero_box = app.find(type="AnimeHero")[0]["box"]
+    long_title_box = app.find(name="pageTitle")[0]["box"]
+    long_btn_box = expect_copy_inside(long_hero_box, "roomy AnimePage 2-line")
+    expect(
+        long_btn_box[1] > long_title_box[1] + 20,
+        f"2-line title places copyTitleButton on line 2: btn={long_btn_box}, title={long_title_box}",
+    )
+    app.js("forceActiveFocus(Qt.TabFocusReason)", name="pageTitle")
+    app.key("Tab")
+    focused = app.focus()
+    expect(
+        focused is not None and focused["name"] == "copyTitleButton" and focused["framed"],
+        f"Tab from pageTitle focuses framed copyTitleButton, not {focused}",
+    )
+    hide_toast()
+    app.key("Return")
+    app.until("Return on copyTitleButton shows toast", lambda: app.sees("Título copiado", type="Toast"))
+    expect(
+        app.send("clipboard") == long_title,
+        f"keyboard copy copies full untruncated title, not {app.send('clipboard')!r}",
+    )
+    expect(app.js("copiedJustNow", type="AnimeHero"), "keyboard copy activates copiedJustNow")
+    app.key("Tab")
+    after_copy = app.focus()
+    expect(
+        after_copy is not None and after_copy["shown"] and after_copy["name"] != "copyTitleButton",
+        f"Tab moves cleanly past copyTitleButton to next hero control, not {after_copy}",
+    )
+    # «⋯» menu still keeps «Copiar título».
+    app.click("Más opciones")
+    expect(app.sees("Copiar título", role="MenuItem"), "AnimeActions overflow menu still keeps Copiar título")
+    app.key("Esc")
+
+    # 3. Catalog dual back bar at roomy 1366x768 keeps >= 20 px clearance above 196x278 poster.
+    app.anime("Mizu no Kioku")
+    app.until(
+        "catalog anime with dual back bar",
+        lambda: app.sees("Mizu no Kioku", name="pageTitle") and app.sees(name="catalogBackBar"),
+    )
+    bar_box = app.find(name="catalogBackBar")[0]["box"]
+    cat_poster_box = app.find(type="Picture", in_={"type": "AnimeHero"})[0]["box"]
+    expect_box_size(cat_poster_box, 196, 278, "roomy Catalog AnimePage poster")
+    bar_clearance = cat_poster_box[1] - (bar_box[1] + bar_box[3])
+    expect(bar_clearance >= 19.5, f"catalogBackBar clearance >= 20 px, got {bar_clearance:.1f}")
+    expect_copy_inside(app.find(type="AnimeHero")[0]["box"], "Catalog AnimePage")
+
+    # 4. Narrow AnimePage (820x700) — compact poster 120x170, >= 20 px clearance, no overflow on 2-line title.
+    app.page("Biblioteca")
+    app.js("window.width = 820; window.height = 700")
+    app.settle()
+    app.anime(long_title)
+    narrow_hero_box = app.find(type="AnimeHero")[0]["box"]
+    narrow_poster_box = app.find(type="Picture", in_={"type": "AnimeHero"})[0]["box"]
+    narrow_back_box = app.find(type="BackLink", in_={"type": "AnimeHero"})[0]["box"]
+    expect_box_size(narrow_poster_box, 120, 170, "narrow AnimePage poster")
+    narrow_clearance = narrow_poster_box[1] - (narrow_back_box[1] + narrow_back_box[3])
+    expect(narrow_clearance >= 19.5, f"narrow AnimePage back clearance >= 20 px, got {narrow_clearance:.1f}")
+    expect_copy_inside(narrow_hero_box, "narrow AnimePage 2-line")
+
+    # 5. FranchisePage roomy (1366x768) — poster 164x233, >= 20 px clearance, pointer & keyboard copy + reset.
+    app.js("window.width = 1366; window.height = 768")
+    app.settle()
+    app.scroll(rows_of("Biblioteca"), 0)
+    app.click("Hoshikuzu Ferry", role="ListItem")
+    app.until("Hoshikuzu Ferry franchise opened", lambda: app.sees("Hoshikuzu Ferry", name="pageTitle"))
+    fr_head = {"name": "franchiseHead"}
+    fr_head_box = app.find(**fr_head)[0]["box"]
+    fr_poster_box = app.find(type="Picture", in_=fr_head)[0]["box"]
+    fr_back_box = app.find(type="BackLink", in_=fr_head)[0]["box"]
+    expect_box_size(fr_poster_box, 164, 233, "roomy FranchisePage poster")
+    fr_clearance = fr_poster_box[1] - (fr_back_box[1] + fr_back_box[3])
+    expect(fr_clearance >= 19.5, f"roomy FranchisePage back clearance >= 20 px, got {fr_clearance:.1f}")
+    expect_copy_inside(fr_head_box, "roomy FranchisePage")
+
+    hide_toast()
+    app.click(**copy_btn)
+    app.until("FranchisePage copy shows toast", lambda: app.sees("Título copiado", type="Toast"))
+    expect(app.send("clipboard") == "Hoshikuzu Ferry", f"franchise clipboard mismatch: {app.send('clipboard')!r}")
+    expect(app.js("copiedJustNow", **fr_head), "FranchisePage copiedJustNow turns true")
+
+    # Switching franchise resets copiedJustNow immediately; keyboard activation copies new franchise title.
+    app.scroll(rows_of("Biblioteca"), 0.4)
+    app.click("Minatogawa Rowing", role="ListItem")
+    app.until("Minatogawa Rowing franchise opened", lambda: app.sees("Minatogawa Rowing", name="pageTitle"))
+    expect(not app.js("copiedJustNow", **fr_head), "franchise change resets copiedJustNow immediately")
+    hide_toast()
+    app.js("forceActiveFocus(Qt.TabFocusReason)", name="pageTitle")
+    app.key("Tab")
+    fr_focused = app.focus()
+    expect(
+        fr_focused is not None and fr_focused["name"] == "copyTitleButton" and fr_focused["framed"],
+        f"Tab from FranchisePage title focuses framed copyTitleButton, not {fr_focused}",
+    )
+    app.key("Space")
+    app.until("Space on FranchisePage copyTitleButton shows toast", lambda: app.sees("Título copiado", type="Toast"))
+    expect(app.send("clipboard") == "Minatogawa Rowing", f"keyboard franchise clipboard: {app.send('clipboard')!r}")
+    app.key("Tab")
+    fr_next = app.focus()
+    expect(
+        fr_next is not None and fr_next["shown"] and fr_next["name"] != "copyTitleButton",
+        f"Tab past FranchisePage copyTitleButton moves cleanly, not {fr_next}",
+    )
+    # FranchiseMenu «⋯» still keeps «Copiar título».
+    app.click("Más opciones")
+    expect(app.sees("Copiar título", role="MenuItem"), "FranchiseMenu still keeps Copiar título")
+    app.key("Esc")
+
+    # 6. FranchisePage narrow (820x700) — compact poster 112x159, >= 20 px clearance, no overflow on 2-line title.
+    app.long_franchise(long_franchise_title)
+    app.js("window.width = 820; window.height = 700")
+    app.settle()
+    app.scroll(rows_of("Biblioteca"), 0)
+    app.click(long_franchise_title, role="ListItem")
+    app.until("long franchise opened", lambda: app.sees(long_franchise_title, name="pageTitle"))
+    fr_narrow_head = app.find(**fr_head)[0]["box"]
+    fr_narrow_poster = app.find(type="Picture", in_=fr_head)[0]["box"]
+    fr_narrow_back = app.find(type="BackLink", in_=fr_head)[0]["box"]
+    expect_box_size(fr_narrow_poster, 112, 159, "narrow FranchisePage poster")
+    fr_narrow_clearance = fr_narrow_poster[1] - (fr_narrow_back[1] + fr_narrow_back[3])
+    expect(fr_narrow_clearance >= 19.5, f"narrow FranchisePage back clearance >= 20 px, got {fr_narrow_clearance:.1f}")
+    fr_long_btn = expect_copy_inside(fr_narrow_head, "narrow FranchisePage 2-line")
+    fr_long_title = app.find(name="pageTitle")[0]["box"]
+    expect(
+        fr_long_btn[1] > fr_long_title[1] + 15,
+        f"narrow 2-line franchise places copyTitleButton on line 2: btn={fr_long_btn}, title={fr_long_title}",
+    )
+    hide_toast()
+    app.click(**copy_btn)
+    app.until("long franchise copy shows toast", lambda: app.sees("Título copiado", type="Toast"))
+    expect(app.send("clipboard") == long_franchise_title, f"long franchise clipboard: {app.send('clipboard')!r}")
+
+
 # ---- The app's own, shorter: after the long ones, they fill the free turns
 
 for _name, _stand in {

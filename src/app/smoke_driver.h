@@ -11,6 +11,7 @@
 #include "update_view.h"
 
 #include <QAccessible>
+#include <QClipboard>
 #include <QDir>
 #include <QExposeEvent>
 #include <QFileInfo>
@@ -153,6 +154,8 @@ private:
             described.insert(QStringLiteral("framed"), framed(item));
             return described;
         }
+        if (name == u"clipboard")
+            return QGuiApplication::clipboard() ? QGuiApplication::clipboard()->text() : QString();
         if (name == u"click" && request.value(QStringLiteral("quick")).toBool())
             return pressAgain(selector);
         if (name == u"wheel")

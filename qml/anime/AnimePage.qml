@@ -158,6 +158,11 @@ Item {
 
     // Main.qml opens it in the library when it is there, else in the catalog.
     function openAnime(slug) { ApplicationWindow.window?.openAnime(slug) }
+    function copyText(text, outcome) {
+        const app = page.ApplicationWindow.window.app // qmllint disable missing-property
+        app.copyToClipboard(text)
+        app.message(outcome, false)
+    }
 
     // Brings an episode into view and gives it the keyboard, as soon as it is there: what opened
     // the page for it calls this after opening it.
@@ -407,6 +412,7 @@ Item {
             overArt: page.hasBanner && !Tokens.contrast
             toolbar: actions
             onGenreSelected: slug => page.genreSelected(slug)
+            onCopied: (text, outcome) => page.copyText(text, outcome)
         }
         Column {
             id: under
@@ -542,11 +548,7 @@ Item {
             if (!app.library.archive([page.view.slug], false))
                 app.message(app.library.error, true)
         }
-        onCopied: (text, outcome) => {
-            const app = page.ApplicationWindow.window.app
-            app.copyToClipboard(text)
-            app.message(outcome, false)
-        }
+        onCopied: (text, outcome) => page.copyText(text, outcome)
     }
     Component {
         id: actions
@@ -670,14 +672,20 @@ Item {
         }
 
         footer: Item {
+            id: foot
             // Room for what is laid over it: the pager, and what there is to know of the anime under
             // the episodes, or as far down as it goes beside them.
             readonly property real aboutGap: page.aboutBelow ? 36 : 0
             readonly property real aboutY: page.aboutBelow ? y + pagerArea.height + aboutGap : 0
+            // Deferred from y: ListView may reposition the footer synchronously inside setHeight().
+            property real settledY: 0
+            function syncY() { foot.settledY = foot.y }
+            Component.onCompleted: foot.settledY = foot.y
+            onYChanged: Qt.callLater(foot.syncY)
             width: list.width
             // Its own place counts only beside the rows: under them it moves with what is measured.
             height: 40 + (page.sideBySide && !page.view.single
-                          ? Math.max(pagerArea.height, about.start + about.height - y)
+                          ? Math.max(pagerArea.height, about.start + about.height - settledY)
                           : pagerArea.height + aboutGap + about.height)
 
             Item {

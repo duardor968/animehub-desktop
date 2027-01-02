@@ -127,17 +127,43 @@ Item {
 
     component Head: Item {
         id: head
+        objectName: "franchiseHead"
 
         readonly property bool roomy: width >= 640
         readonly property real artHeight: height + 10
         readonly property bool pictured: String(root.franchise.backdropUrl ?? "") !== ""
+        readonly property string titleText: root.franchise.title ?? ""
+        readonly property string franchiseKey: String(root.franchise.id ?? "")
+        readonly property real copyButtonSize: 32
+        readonly property real copyGap: 6
+        readonly property real maxTitleWidth: Math.max(0, words.width - copyButtonSize - copyGap)
+        property bool copiedJustNow: false
         // How far down its actions end.
         readonly property real toolsEnd: words.y + tools.y + tools.height
 
         function focusTitle(reason) { title.forceActiveFocus(reason) }
         function enterTools(reason) { tools.enter(reason) }
+        function copyTitle() {
+            if (head.titleText === "")
+                return
+            head.copiedJustNow = true
+            copiedTimer.restart()
+            root.app.copyToClipboard(head.titleText)
+            root.app.message("Título copiado", false)
+        }
 
-        height: Math.max(300, Tokens.topBarHeight + 60 + Math.max(poster.height, words.height)) + 30
+        onFranchiseKeyChanged: {
+            copiedTimer.stop()
+            head.copiedJustNow = false
+        }
+
+        Timer {
+            id: copiedTimer
+            interval: 1600
+            onTriggered: head.copiedJustNow = false
+        }
+
+        height: Math.max(300, Tokens.topBarHeight + 8 + Tokens.controlHeight + 20 + Math.max(poster.height, words.height)) + 30
 
         BackLink {
             flat: !head.pictured || Tokens.contrast
@@ -150,7 +176,7 @@ Item {
             id: poster
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 30
-            width: head.roomy ? 132 : 100
+            width: head.roomy ? 164 : 112
             height: Math.round(width * 1.42)
             radius: Tokens.pictureRadius
             source: root.franchise.posterUrl ?? ""
@@ -163,33 +189,109 @@ Item {
             anchors.bottom: poster.bottom
             spacing: 6
 
-            Control {
-                id: title
-                objectName: "pageTitle"
-                width: Math.min(parent.width, Math.ceil(name.implicitWidth))
-                focusPolicy: Qt.TabFocus
-                Accessible.role: Accessible.Heading
-                Accessible.name: name.text
+            Item {
+                id: titleRow
+                width: parent.width
+                height: title.height
 
-                contentItem: Label {
-                    id: name
-                    text: root.franchise.title ?? ""
-                    textFormat: Text.PlainText
-                    font.family: Tokens.display
-                    font.pixelSize: head.roomy ? Tokens.displaySize : Tokens.titleSize
-                    font.weight: Font.DemiBold
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
-                    lineHeight: 0.92
-                    Accessible.ignored: true
+                readonly property real titlePaintedWidth: Math.min(head.maxTitleWidth, Math.ceil(name.contentWidth))
+                readonly property real lastLineWidth: name.lastLineWidth > 0
+                                                      ? Math.min(head.maxTitleWidth, Math.ceil(name.lastLineWidth))
+                                                      : titlePaintedWidth
+                readonly property real firstLineHeight: name.lineCount > 0 ? name.height / name.lineCount : name.height
+                readonly property real copyX: Math.min(Math.max(0, width - head.copyButtonSize),
+                                                       lastLineWidth + head.copyGap)
+                readonly property real copyY: name.lineCount > 1 && name.lastLineHeight > 0
+                                              ? Math.round(name.lastLineY + (name.lastLineHeight - head.copyButtonSize) / 2)
+                                              : Math.round((firstLineHeight - head.copyButtonSize) / 2)
+
+                Control {
+                    id: title
+                    objectName: "pageTitle"
+                    width: head.maxTitleWidth
+                    focusPolicy: Qt.TabFocus
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: name.text
+
+                    contentItem: Label {
+                        id: name
+                        property real lastLineWidth: 0
+                        property real lastLineY: 0
+                        property real lastLineHeight: 0
+                        property int lastLineNum: -1
+
+                        function resetLineMetrics() {
+                            name.lastLineNum = -1
+                            if (name.text === "") {
+                                name.lastLineWidth = 0
+                                name.lastLineY = 0
+                                name.lastLineHeight = 0
+                            }
+                        }
+
+                        text: head.titleText
+                        textFormat: Text.PlainText
+                        font.family: Tokens.display
+                        font.pixelSize: head.roomy ? Tokens.displaySize : Tokens.titleSize
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        lineHeight: 0.92
+                        Accessible.ignored: true
+                        onTextChanged: name.resetLineMetrics()
+                        onWidthChanged: name.resetLineMetrics()
+                        onFontChanged: name.resetLineMetrics()
+                        onLineLaidOut: line => {
+                            if (line.number === 0 || line.number >= name.lastLineNum) {
+                                name.lastLineNum = line.number
+                                name.lastLineWidth = line.implicitWidth > 0 ? Math.min(line.width, line.implicitWidth) : line.width
+                                name.lastLineY = line.y
+                                name.lastLineHeight = line.height
+                            }
+                        }
+                    }
+                    HoverHandler { id: titleHover }
+                    ToolTip.visible: name.truncated && ((titleHover.hovered && !copyTitleButton.hovered)
+                                                        || (activeFocus && InputModality.keyboard))
+                    ToolTip.delay: Tokens.tooltipDelay
+                    ToolTip.timeout: Tokens.tooltipTimeout
+                    ToolTip.text: name.text
+                    FocusRing {
+                        target: title
+                        anchors.fill: undefined
+                        x: -4
+                        y: -4
+                        width: Math.min(title.width, Math.ceil(name.contentWidth)) + 8
+                        height: title.height + 8
+                        radiusInside: 4
+                    }
                 }
-                HoverHandler { id: titleHover }
-                ToolTip.visible: name.truncated && (titleHover.hovered || activeFocus && InputModality.keyboard)
-                ToolTip.delay: Tokens.tooltipDelay
-                ToolTip.timeout: Tokens.tooltipTimeout
-                ToolTip.text: name.text
-                FocusRing { target: title; radiusInside: 4 }
+
+                ToolButton {
+                    id: copyTitleButton
+                    objectName: "copyTitleButton"
+                    wanted: head.titleText !== ""
+                    enabled: wanted
+                    hoverEnabled: true
+                    x: titleRow.copyX
+                    y: titleRow.copyY
+                    width: head.copyButtonSize
+                    height: head.copyButtonSize
+                    display: AbstractButton.IconOnly
+                    focusPolicy: Qt.TabFocus
+                    icon.source: Theme.source(head.copiedJustNow ? Theme.icon.check : Theme.icon.copy)
+                    icon.width: 16
+                    icon.height: 16
+                    icon.color: head.copiedJustNow ? Tokens.success : Tokens.ink
+                    text: head.copiedJustNow ? "Título copiado" : "Copiar título"
+                    hint: text
+                    Accessible.name: text
+                    opacity: Tokens.contrast || head.copiedJustNow || hovered || down
+                             || (activeFocus && Tokens.keyboardInUse) ? 1.0 : 0.68
+                    Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
+                    onClicked: head.copyTitle()
+                }
             }
             Label {
                 width: parent.width

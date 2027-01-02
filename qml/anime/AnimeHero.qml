@@ -25,19 +25,46 @@ Item {
                                      && root.catalogHome !== null
 
     readonly property bool roomy: width >= 700
-    readonly property real posterWidth: roomy ? 158 : 108
+    readonly property real posterWidth: roomy ? 196 : 120
     readonly property real posterHeight: Math.round(posterWidth * 1.42)
     // The buttons of the toolbar, or null while it is not here, and where they start.
     readonly property AnimeActions tools: doing.item as AnimeActions
     readonly property real toolsY: words.y + doing.y
     // The least height all of it fits in, but for the figures that do not go in one line: those go
     // on under it. One line has its room with none yet, for nothing to move when the first comes.
-    readonly property real needed: clear + 8 + Tokens.controlHeight + 8 + Math.max(posterHeight, words.height - extra)
+    readonly property real needed: clear + 8 + Tokens.controlHeight + 20 + Math.max(posterHeight, words.height - extra)
     readonly property real extra: Math.max(0, (tools?.height ?? 0) - (tools?.lineHeight ?? 0))
 
+    readonly property real copyButtonSize: 32
+    readonly property real copyGap: 6
+    readonly property real maxTitleWidth: Math.max(0, words.width - copyButtonSize - copyGap)
+    property bool copiedJustNow: false
+
     signal genreSelected(string slug)
+    signal copied(string text, string outcome)
 
     function focusTitle(reason) { title.forceActiveFocus(reason) }
+    function copyTitle() {
+        const value = root.view.title
+        if (value === "")
+            return
+        root.copiedJustNow = true
+        copiedTimer.restart()
+        root.copied(value, "Título copiado")
+    }
+
+    Timer {
+        id: copiedTimer
+        interval: 1600
+        onTriggered: root.copiedJustNow = false
+    }
+    Connections {
+        target: root.view
+        function onSlugChanged() {
+            copiedTimer.stop()
+            root.copiedJustNow = false
+        }
+    }
 
     BackLink {
         flat: !root.overArt
@@ -111,42 +138,110 @@ Item {
         anchors.bottom: parent.bottom
         height: doing.active ? doing.y + Math.max(doing.height, root.tools?.lineHeight ?? 0) : genres.visible ? genres.y + genres.height : facts.y + facts.height
 
-        Control {
-            id: title
-            objectName: "pageTitle"
+        Item {
+            id: titleRow
             width: parent.width
-            focusPolicy: Qt.TabFocus
-            Accessible.role: Accessible.Heading
-            Accessible.name: root.view.title
+            height: title.height
 
-            contentItem: Label {
-                id: name
-                text: root.view.title
-                textFormat: Text.PlainText
-                font.family: Tokens.display
-                font.pixelSize: root.roomy ? Tokens.displaySize : Tokens.titleSize
-                font.weight: Font.DemiBold
-                wrapMode: Text.Wrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
-                lineHeight: 0.92
-                Accessible.ignored: true
+            readonly property real titlePaintedWidth: Math.min(root.maxTitleWidth, Math.ceil(name.contentWidth))
+            readonly property real lastLineWidth: name.lastLineWidth > 0
+                                                  ? Math.min(root.maxTitleWidth, Math.ceil(name.lastLineWidth))
+                                                  : titlePaintedWidth
+            readonly property real firstLineHeight: name.lineCount > 0 ? name.height / name.lineCount : name.height
+            readonly property real copyX: Math.min(Math.max(0, width - root.copyButtonSize),
+                                                   lastLineWidth + root.copyGap)
+            readonly property real copyY: name.lineCount > 1 && name.lastLineHeight > 0
+                                          ? Math.round(name.lastLineY + (name.lastLineHeight - root.copyButtonSize) / 2)
+                                          : Math.round((firstLineHeight - root.copyButtonSize) / 2)
+
+            Control {
+                id: title
+                objectName: "pageTitle"
+                width: root.maxTitleWidth
+                focusPolicy: Qt.TabFocus
+                Accessible.role: Accessible.Heading
+                Accessible.name: root.view.title
+
+                contentItem: Label {
+                    id: name
+                    property real lastLineWidth: 0
+                    property real lastLineY: 0
+                    property real lastLineHeight: 0
+                    property int lastLineNum: -1
+
+                    function resetLineMetrics() {
+                        name.lastLineNum = -1
+                        if (name.text === "") {
+                            name.lastLineWidth = 0
+                            name.lastLineY = 0
+                            name.lastLineHeight = 0
+                        }
+                    }
+
+                    text: root.view.title
+                    textFormat: Text.PlainText
+                    font.family: Tokens.display
+                    font.pixelSize: root.roomy ? Tokens.displaySize : Tokens.titleSize
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                    lineHeight: 0.92
+                    Accessible.ignored: true
+                    onTextChanged: name.resetLineMetrics()
+                    onWidthChanged: name.resetLineMetrics()
+                    onFontChanged: name.resetLineMetrics()
+                    onLineLaidOut: line => {
+                        if (line.number === 0 || line.number >= name.lastLineNum) {
+                            name.lastLineNum = line.number
+                            name.lastLineWidth = line.implicitWidth > 0 ? Math.min(line.width, line.implicitWidth) : line.width
+                            name.lastLineY = line.y
+                            name.lastLineHeight = line.height
+                        }
+                    }
+                }
+                HoverHandler { id: titleHover }
+                ToolTip.visible: name.truncated && ((titleHover.hovered && !copyTitleButton.hovered)
+                                                    || (activeFocus && InputModality.keyboard))
+                ToolTip.delay: Tokens.tooltipDelay
+                ToolTip.timeout: Tokens.tooltipTimeout
+                ToolTip.text: root.view.title
+
+                // Around the words, not the column they sit in.
+                FocusRing {
+                    target: title
+                    anchors.fill: undefined
+                    x: -4
+                    y: -4
+                    width: Math.min(title.width, Math.ceil(name.contentWidth)) + 8
+                    height: title.height + 8
+                    radiusInside: 2
+                }
             }
-            HoverHandler { id: titleHover }
-            ToolTip.visible: name.truncated && (titleHover.hovered || activeFocus && InputModality.keyboard)
-            ToolTip.delay: Tokens.tooltipDelay
-            ToolTip.timeout: Tokens.tooltipTimeout
-            ToolTip.text: root.view.title
 
-            // Around the words, not the column they sit in.
-            FocusRing {
-                target: title
-                anchors.fill: undefined
-                x: -4
-                y: -4
-                width: Math.min(title.width, Math.ceil(name.contentWidth)) + 8
-                height: title.height + 8
-                radiusInside: 2
+            ToolButton {
+                id: copyTitleButton
+                objectName: "copyTitleButton"
+                wanted: root.view.title !== ""
+                enabled: wanted
+                hoverEnabled: true
+                x: titleRow.copyX
+                y: titleRow.copyY
+                width: root.copyButtonSize
+                height: root.copyButtonSize
+                display: AbstractButton.IconOnly
+                focusPolicy: Qt.TabFocus
+                icon.source: Theme.source(root.copiedJustNow ? Theme.icon.check : Theme.icon.copy)
+                icon.width: 16
+                icon.height: 16
+                icon.color: root.copiedJustNow ? Tokens.success : Tokens.ink
+                text: root.copiedJustNow ? "Título copiado" : "Copiar título"
+                hint: text
+                Accessible.name: text
+                opacity: Tokens.contrast || root.copiedJustNow || hovered || down
+                         || (activeFocus && Tokens.keyboardInUse) ? 1.0 : 0.68
+                Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
+                onClicked: root.copyTitle()
             }
         }
         Bone {
@@ -157,7 +252,7 @@ Item {
 
         Label {
             id: alternative
-            anchors.top: title.bottom
+            anchors.top: titleRow.bottom
             anchors.topMargin: 6
             width: parent.width
             visible: text !== ""
@@ -169,7 +264,7 @@ Item {
 
         Flow {
             id: facts
-            anchors.top: alternative.visible ? alternative.bottom : title.bottom
+            anchors.top: alternative.visible ? alternative.bottom : titleRow.bottom
             anchors.topMargin: 10
             width: parent.width
             spacing: 10
