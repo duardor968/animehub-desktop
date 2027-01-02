@@ -1757,13 +1757,16 @@ private slots:
         f_.resolveTo(
             resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
 
+        // Enqueue sequentially so job 77 is deterministically id1 (Failed) and job 78 is id2
+        // (healthy polling task) without racing on /linkgrabberv2/addLinks.
         const auto id1 = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
-        const auto id2 = *f_.manager->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual);
-        QTRY_VERIFY_WITH_TIMEOUT(moved.value(77) && moved.value(78) && f_.taskOf(id1) &&
-                                     f_.taskOf(id2) &&
+        QTRY_VERIFY_WITH_TIMEOUT(moved.value(77) && f_.taskOf(id1) &&
                                      f_.taskOf(id1)->state == TaskState::Downloading &&
+                                     !f_.taskOf(id1)->engineLinkIds.isEmpty(),
+                                 kDownloadTestTimeout);
+        const auto id2 = *f_.manager->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual);
+        QTRY_VERIFY_WITH_TIMEOUT(moved.value(78) && f_.taskOf(id2) &&
                                      f_.taskOf(id2)->state == TaskState::Downloading &&
-                                     !f_.taskOf(id1)->engineLinkIds.isEmpty() &&
                                      !f_.taskOf(id2)->engineLinkIds.isEmpty(),
                                  kDownloadTestTimeout);
 
@@ -1777,6 +1780,7 @@ private slots:
         QVERIFY(f_.repository->save(failed));
         f_.manager.reset();
         f_.engine.reset();
+        healthy_polls = 0;
         f_.makeManager();
         QTRY_VERIFY_WITH_TIMEOUT(healthy_polls >= 2, kDownloadTestTimeout);
 

@@ -183,12 +183,20 @@ struct App {
         const auto* found = row(downloads.current(), slug);
         return found && !found->problems.isEmpty() ? found->problems.first().actionText : QString();
     }
-    // What the last thing done says. Each call starts a fresh UI turn so DiskRequests resets its
-    // per-tick patience budget between consecutive actions on a loaded runner.
+    // What the last thing done says. Never pump events before `what` (callers may have captured
+    // state right beforehand); if DiskRequests deferred `what` off-thread because the per-tick
+    // patience budget was spent or another look was in flight, wait for the pool round and pump
+    // its queued delivery before reading `said`.
     template <class Do> QString says(Do what) {
-        QCoreApplication::processEvents();
         said.clear();
         what();
+        for (int turn = 0; turn < 3 && said.isEmpty(); ++turn) {
+            if (!QTest::qWaitFor([&] { return util::pool().activeThreadCount() == 0; },
+                                 kDownloadTestTimeout)) {
+                break;
+            }
+            QCoreApplication::processEvents();
+        }
         return said.isEmpty() ? QString() : said.last();
     }
 };
@@ -1829,6 +1837,9 @@ private slots:
             QSignalSpy undone(&undos, &library::WaitingUndos::undone);
             act();
             QTRY_VERIFY(!QFile::exists(path));
+            // Let any async KeepAhead binWatched callback finish updating `undoable` before
+            // unplugging the disk and snapshotting the expected waiting undo text.
+            idle();
             disk_->unplug(instead);
             const auto there = filesNow();
             const library::WaitingUndos::Waiting waiting{.text = undoable.last().first().toString(),
