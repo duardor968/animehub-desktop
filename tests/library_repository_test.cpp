@@ -1412,7 +1412,6 @@ private slots:
                 QCOMPARE(item.resumePositionMs, expected.resumePositionMs);
                 QCOMPARE(item.resumeDurationMs, expected.resumeDurationMs);
                 QCOMPARE(item.resumeOnDisk, expected.resumeOnDisk);
-                QCOMPARE(item.resumeImage, expected.resumeImage);
                 QCOMPARE(item.unwatchedOnDisk, expected.unwatchedOnDisk);
                 QCOMPARE(item.missingEpisodes, expected.missingEpisodes);
                 QCOMPARE(item.finished(), expected.finished());
@@ -1440,9 +1439,8 @@ private slots:
             Q_ASSERT(it != all->end());
             return *it;
         };
-        QCOMPARE(bySlug(QStringLiteral("still-show")).resumeImage,
-                 QUrl(QStringLiteral("https://img.test/1.webp")));
-        QCOMPARE(bySlug(QStringLiteral("skipped-show")).resumeImage, QUrl());
+        QVERIFY(bySlug(QStringLiteral("still-show")).resumeOnDisk);
+        QCOMPARE(bySlug(QStringLiteral("still-show")).unwatchedOnDisk, 1);
         QCOMPARE(bySlug(QStringLiteral("watching-show")).resumeNumber, 2.0);
         QCOMPARE(bySlug(QStringLiteral("watching-show")).resumePositionMs, 45'000);
         QVERIFY(bySlug(QStringLiteral("watching-show")).resumeOnDisk);

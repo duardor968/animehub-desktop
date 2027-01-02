@@ -588,6 +588,25 @@ QString LibraryModel::readyCaption(const LibraryEntry& entry) {
     return left > 0 ? caption + QStringLiteral(" · ") + display::remainingPhrase(left) : caption;
 }
 
+// Shorter caption for a narrow card: drops " de N" first, then "quedan " if still tight.
+QString LibraryModel::readyBrief(const LibraryEntry& entry) {
+    const auto left = entry.resumePositionMs > 0 && entry.resumeDurationMs > entry.resumePositionMs
+                          ? (entry.resumeDurationMs - entry.resumePositionMs) / 1000
+                          : 0;
+    if (left <= 0 || isSingle(entry)) {
+        return {};
+    }
+    const auto ep = display::shortEpisode(*entry.resumeNumber);
+    const auto phrase = ep + QStringLiteral(" · ") + display::remainingPhrase(left);
+    const auto compact = ep + QStringLiteral(" · ") + display::remaining(left);
+    const int total =
+        entry.episodeCount || entry.status == api::AnimeStatus::Finished ? episodesOf(entry) : 0;
+    if (total > 0) {
+        return compact != phrase ? phrase + QChar(0x9c) + compact : phrase;
+    }
+    return compact != phrase ? compact : QString();
+}
+
 double LibraryModel::episodeProgress(const LibraryEntry& entry) {
     return entry.resumePositionMs > 0 && entry.resumeDurationMs > 0
                ? std::clamp(static_cast<double>(entry.resumePositionMs) / entry.resumeDurationMs,
@@ -1178,6 +1197,7 @@ void LibraryModel::rebuildShelves() {
                             .title = entry->title,
                             .posterUrl = entry->posterUrl,
                             .caption = readyCaption(*entry),
+                            .brief = readyBrief(*entry),
                             .progress = episodeProgress(*entry),
                             .episode = *entry->resumeNumber,
                             .fresh = entry->newEpisodes > 0,

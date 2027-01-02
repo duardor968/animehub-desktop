@@ -231,6 +231,7 @@ Item {
             text: model.title
             posterUrl: model.posterUrl
             caption: model.caption
+            brief: model.brief ?? ""
             progress: model.progress
             fresh: model.fresh
             quickAction: model.action ?? ""

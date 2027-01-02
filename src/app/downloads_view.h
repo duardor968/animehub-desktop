@@ -463,6 +463,7 @@ private:
     struct SeriesInfo {
         QUrl backdrop; // real backdrop only (empty when none or same as poster)
         QUrl poster;
+        bool single = false;
         std::optional<double> resumeNumber;
         QHash<double, library::EpisodeRecord> episodes;
     };

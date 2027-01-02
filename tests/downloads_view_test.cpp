@@ -2869,6 +2869,39 @@ private slots:
         QVERIFY(series.repo->setWatchState(QStringLiteral("a"), 1, library::WatchState::Watched));
         series.library->announce(QStringLiteral("a"));
         QTRY_COMPARE(vs.completed()->rows().first().watchText, QStringLiteral("Continuar ep. 2"));
+
+        // Single-episode movie omits "ep. X": "Ver" unstarted, "Continuar" mid-way, "Volver a ver"
+        // once watched.
+        Fixture movie;
+        QVERIFY(movie.open());
+        movie.anime.episodeCount = 1;
+        movie.anime.status = api::AnimeStatus::Finished;
+        QVERIFY(movie.repo->saveSnapshot(movie.anime));
+        QVERIFY(movie.addOnDisk(1, 100'000'000));
+        movie.manager->start(false);
+        app::DownloadsView vm(*movie.manager, *movie.library, *movie.player, *movie.settings);
+        QCOMPARE(vm.completed()->rows().size(), 1);
+        QCOMPARE(vm.completed()->rows().first().watchText, QStringLiteral("Ver"));
+        QVERIFY(movie.repo->setWatchState(QStringLiteral("a"), 1, library::WatchState::Watching,
+                                          300'000, 5'400'000));
+        movie.library->announce(QStringLiteral("a"));
+        QTRY_COMPARE(vm.completed()->rows().first().watchText, QStringLiteral("Continuar"));
+        QVERIFY(movie.repo->setWatchState(QStringLiteral("a"), 1, library::WatchState::Watched));
+        movie.library->announce(QStringLiteral("a"));
+        QTRY_COMPARE(vm.completed()->rows().first().watchText, QStringLiteral("Volver a ver"));
+
+        // Finished single-episode work without explicit episodeCount also omits "ep. X".
+        Fixture finished_single;
+        QVERIFY(finished_single.open());
+        finished_single.anime.episodeCount = std::nullopt;
+        finished_single.anime.status = api::AnimeStatus::Finished;
+        QVERIFY(finished_single.repo->saveSnapshot(finished_single.anime));
+        QVERIFY(finished_single.addOnDisk(1, 100'000'000));
+        finished_single.manager->start(false);
+        app::DownloadsView vf(*finished_single.manager, *finished_single.library,
+                              *finished_single.player, *finished_single.settings);
+        QCOMPARE(vf.completed()->rows().size(), 1);
+        QCOMPARE(vf.completed()->rows().first().watchText, QStringLiteral("Ver"));
     }
 
     void isolatedProfileBlocksExternalFolderAndFileLaunches() {

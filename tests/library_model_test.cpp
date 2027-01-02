@@ -3700,10 +3700,15 @@ private slots:
         }
         QCOMPARE(by_slug.value(QStringLiteral("fresh")).posterUrl, freshPoster);
         QCOMPARE(by_slug.value(QStringLiteral("fresh")).actionText, QStringLiteral("Ver ep. 1"));
+        QCOMPARE(by_slug.value(QStringLiteral("fresh")).brief, QString());
         QCOMPARE(by_slug.value(QStringLiteral("movie")).posterUrl, moviePoster);
         QCOMPARE(by_slug.value(QStringLiteral("movie")).actionText, QStringLiteral("Ver"));
+        QCOMPARE(by_slug.value(QStringLiteral("movie")).brief, QString());
 
-        // Mid-way single-episode movie switches to "Continuar" and exposes ActionTextRole.
+        // Mid-way series exposes a brief fallback dropping "de N" (and a compact tier) via
+        // BriefRole, while mid-way single-episode movies switch to "Continuar" with empty brief.
+        QVERIFY(world.repo->setWatchState(QStringLiteral("started"), 2,
+                                          library::WatchState::Watching, 600'000, 1'440'000));
         QVERIFY(world.repo->setWatchState(QStringLiteral("movie"), 1, library::WatchState::Watching,
                                           600'000, 5'400'000));
         LibraryModel resumed(*world.service, *world.manager, *world.api);
@@ -3719,6 +3724,11 @@ private slots:
                 QCOMPARE(idx.data(app::CardModel::PosterRole).toUrl(), startedPoster);
                 QCOMPARE(idx.data(app::CardModel::ActionTextRole).toString(),
                          QStringLiteral("Continuar ep. 2"));
+                QCOMPARE(idx.data(app::CardModel::CaptionRole).toString(),
+                         QStringLiteral("Ep. 2 de 12 · quedan 14 min"));
+                QCOMPARE(idx.data(app::CardModel::BriefRole).toString(),
+                         QStringLiteral("Ep. 2 · quedan 14 min") + QChar(0x9c) +
+                             QStringLiteral("Ep. 2 · 14 min"));
             }
         }
         QVERIFY(found_started_card);

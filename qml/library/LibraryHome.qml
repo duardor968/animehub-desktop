@@ -226,6 +226,7 @@ Item {
                     focusPolicy: Qt.ClickFocus
                     text: model.title
                     caption: model.caption
+                    brief: model.brief
                     posterUrl: model.posterUrl
                     progress: model.progress
                     fresh: model.fresh
@@ -249,6 +250,7 @@ Item {
                     poster: true
                     text: model.title
                     caption: model.caption
+                    brief: model.brief
                     pictureUrl: model.posterUrl
                     progress: model.progress
                     fresh: model.fresh
@@ -282,6 +284,7 @@ Item {
                     focusPolicy: Qt.ClickFocus
                     text: model.title
                     caption: model.caption
+                    brief: model.brief
                     posterUrl: model.posterUrl
                     fresh: model.fresh
                     quickAction: "download"
@@ -303,6 +306,7 @@ Item {
                     poster: true
                     text: model.title
                     caption: model.caption
+                    brief: model.brief
                     pictureUrl: model.posterUrl
                     fresh: model.fresh
                     quickAction: "download"
@@ -356,6 +360,7 @@ Item {
                     focusPolicy: Qt.ClickFocus
                     text: model.title
                     caption: model.caption
+                    brief: model.brief
                     posterUrl: model.posterUrl
                     onClicked: root.openWork(model.slug)
                     Keys.onMenuPressed: menu.openFor(root.workOf(model), sequel)

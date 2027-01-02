@@ -6527,6 +6527,8 @@ def home_paraver(app):
            "centered PlayDisc visible at rest on Para ver PosterCard")
     expect(app.sees(type="EdgeProgress", in_={"like": "El cartógrafo", "type": "PosterCard", "in": ready}),
            "EdgeProgress visible on mid-episode card in Para ver")
+    expect(app.js("brief !== ''", like="El cartógrafo", type="PosterCard", in_=ready),
+           "mid-episode card in Para ver supplies brief caption fallback")
 
     # Right-click context menu preserves WorkMenu with «Continuar ep. 10».
     app.click(like="Hibari Station, Ep.", role="Button", in_=ready, right=True)
@@ -6539,13 +6541,15 @@ def home_paraver(app):
     app.anime("Inu to Densha")
     expect(app.sees("Ver ep. 1", role="Button"), "AnimePage primary button says Ver ep. 1 for unstarted series")
 
-    # Downloads Completadas: started series (Kuroshio Delivery) -> Continuar ep. 8; unstarted -> Ver ep. 1.
+    # Downloads Completadas: started series -> Continuar ep. 8; unstarted -> Ver ep. 1; single movie -> Ver.
     app.page("Descargas")
     done = series_of("Completadas")
     expect(app.sees("Continuar ep. 8, Kuroshio Delivery", role="Button", in_=done),
            "Downloads row says Continuar ep. 8 for started series")
     expect(app.sees("Ver ep. 1, Inu to Densha", role="Button", in_=done),
            "Downloads row says Ver ep. 1 for unstarted series")
+    expect(app.sees("Ver, Hoshikuzu Ferry: El último muelle", role="Button", in_=done),
+           "Downloads row says Ver without episode number for single-episode movie")
 
 
 @flow("home-few", prepare=few_ready_home)

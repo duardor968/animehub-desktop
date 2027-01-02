@@ -17,7 +17,7 @@ namespace animehub::app {
 class CatalogCards final : public CardModel {
 public:
     enum Role {
-        OwnedRole = CardModel::ActionRole + 1,
+        OwnedRole = CardModel::ActionTextRole + 1,
     };
 
     explicit CatalogCards(const LibraryModel& library, QObject* parent = nullptr)

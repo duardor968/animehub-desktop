@@ -10,11 +10,13 @@ Card {
     property url pictureUrl
     property bool poster: false
     property real progress: -1
+    // The caption in fewer letters, for when it does not fit.
+    property string brief
     // What the action does, when there is more to say than its kind: «Continuar ep. 5».
     property string quickName
 
-    readonly property bool lit: hovered || disc.hovered || focusShown
-    readonly property bool narrow: width < 440
+    readonly property bool lit: hovered || disc.hovered || button.hovered || focusShown
+    readonly property bool narrow: width < art.width + 18 + 200 + (button.visible ? button.implicitWidth + 24 : 0)
     readonly property real textLeft: art.width + 18
 
     implicitWidth: 520
@@ -67,22 +69,22 @@ Card {
         Column {
             id: words
             x: root.textLeft
-            y: Math.round((parent.height - height - (action.visible && root.narrow ? action.height + 10 : 0)) / 2)
-            width: parent.width - x - 8 - (action.visible && !root.narrow ? action.width + 16 : 0)
+            y: Math.round((parent.height - height - (button.visible && root.narrow ? button.height + 10 : 0)) / 2)
+            width: parent.width - x - 8 - (button.visible && !root.narrow ? button.width + 16 : 0)
             spacing: 3
 
             Label {
                 width: parent.width
                 text: root.text
                 wrapMode: Text.Wrap
-                maximumLineCount: action.visible && root.narrow ? 1 : 2
+                maximumLineCount: button.visible && root.narrow ? 1 : 2
                 elide: Text.ElideRight
                 font.weight: Font.DemiBold
                 Accessible.ignored: true
             }
             Label {
                 width: parent.width
-                text: root.caption
+                text: root.brief !== "" ? root.caption + "\u009c" + root.brief : root.caption
                 elide: Text.ElideRight
                 color: Tokens.muted
                 font.pixelSize: Tokens.metaSize
@@ -90,7 +92,7 @@ Card {
             }
         }
         Button {
-            id: action
+            id: button
             visible: root.poster && root.quickAction !== ""
             x: root.narrow ? root.textLeft : parent.width - width - 8
             y: root.narrow ? words.y + words.height + 10 : Math.round((parent.height - height) / 2)

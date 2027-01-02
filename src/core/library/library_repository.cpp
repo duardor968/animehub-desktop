@@ -154,7 +154,6 @@ struct UnwatchedRow {
     bool hasStateAt = false;
     qint64 stateAt = 0;
     bool hasFile = false;
-    QUrl image; // of one on disk
 };
 
 void applyUnwatched(LibraryEntry& entry, std::optional<double> last_watched,
@@ -208,7 +207,6 @@ void applyUnwatched(LibraryEntry& entry, std::optional<double> last_watched,
         if (row.hasFile) {
             if (row.number == *entry.resumeNumber) {
                 entry.resumeOnDisk = true;
-                entry.resumeImage = row.image;
             }
             ++entry.unwatchedOnDisk;
         } else {
@@ -703,7 +701,7 @@ FROM episode WHERE slug = ?
         return entry;
     }
     auto ahead = database_.run(QStringLiteral(R"sql(
-SELECT number, %1, position_ms, duration_ms, image_url
+SELECT number, %1, position_ms, duration_ms
 FROM episode WHERE slug = ? AND state <> 2 AND number >= ? ORDER BY number
 )sql")
                                    .arg(fileOf("episode")),
@@ -721,7 +719,6 @@ FROM episode WHERE slug = ? AND state <> 2 AND number >= ? ORDER BY number
         if (ahead->value(1).toBool()) {
             if (number == *entry.resumeNumber) {
                 entry.resumeOnDisk = true;
-                entry.resumeImage = QUrl(ahead->value(4).toString());
             }
             ++entry.unwatchedOnDisk;
         } else {
@@ -884,8 +881,7 @@ SELECT e.slug,
        e.position_ms,
        e.duration_ms,
        e.state_at,
-       %2,
-       e.image_url
+       %2
 FROM episode e
 WHERE e.slug IN (SELECT slug FROM anime WHERE %1)
   AND e.state <> 2
@@ -917,16 +913,13 @@ ORDER BY e.slug, e.number
             current_slug = slug;
         }
         const auto state_at = unwatched->value(5);
-        const bool has_file = unwatched->value(6).toBool();
-        current_rows.append(
-            UnwatchedRow{.number = unwatched->value(1).toDouble(),
-                         .state = unwatched->value(2).toInt(),
-                         .positionMs = unwatched->value(3).toLongLong(),
-                         .durationMs = unwatched->value(4).toLongLong(),
-                         .hasStateAt = !state_at.isNull(),
-                         .stateAt = state_at.isNull() ? 0 : state_at.toLongLong(),
-                         .hasFile = has_file,
-                         .image = has_file ? QUrl(unwatched->value(7).toString()) : QUrl()});
+        current_rows.append(UnwatchedRow{.number = unwatched->value(1).toDouble(),
+                                         .state = unwatched->value(2).toInt(),
+                                         .positionMs = unwatched->value(3).toLongLong(),
+                                         .durationMs = unwatched->value(4).toLongLong(),
+                                         .hasStateAt = !state_at.isNull(),
+                                         .stateAt = state_at.isNull() ? 0 : state_at.toLongLong(),
+                                         .hasFile = unwatched->value(6).toBool()});
     }
     flush_slug();
     return entries;

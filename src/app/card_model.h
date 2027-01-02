@@ -13,6 +13,7 @@ struct Card {
     QString title;
     QUrl posterUrl;
     QString caption;
+    QString brief;        // shorter caption, when `caption` does not fit
     double progress = -1; // < 0 hides the bar
     double episode = -1;  // the episode a click acts on, when there is one
     bool fresh = false;   // has episodes the user has not seen yet
@@ -36,6 +37,7 @@ public:
         TitleRole,
         PosterRole,
         CaptionRole,
+        BriefRole,
         ProgressRole,
         EpisodeRole,
         FreshRole,

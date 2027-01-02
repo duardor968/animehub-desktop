@@ -974,6 +974,9 @@ const DownloadsView::SeriesInfo& DownloadsView::info(const QString& slug) {
         const auto& anime = **entry;
         info.backdrop = anime.backdropUrl != anime.posterUrl ? anime.backdropUrl : QUrl();
         info.poster = anime.posterUrl;
+        info.single = anime.episodeCount.value_or(0) == 1 ||
+                      (!anime.episodeCount && anime.knownEpisodes == 1 &&
+                       anime.status == api::AnimeStatus::Finished);
         info.resumeNumber = anime.resumeNumber;
     }
     if (const auto episodes = repository.episodes(slug)) {
@@ -1281,6 +1284,9 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
         const auto episode = series.episodes.value(*next);
         if (episode.state == library::WatchState::Watched) {
             row.watchText = QStringLiteral("Volver a ver");
+        } else if (series.single) {
+            row.watchText =
+                episode.positionMs > 0 ? QStringLiteral("Continuar") : QStringLiteral("Ver");
         } else if (episode.positionMs > 0 ||
                    std::ranges::any_of(series.episodes, [](const library::EpisodeRecord& item) {
                        return item.state == library::WatchState::Watched || item.positionMs > 0;

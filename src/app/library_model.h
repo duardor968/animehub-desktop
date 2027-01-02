@@ -564,6 +564,7 @@ private:
     [[nodiscard]] const library::FranchiseRecord* franchiseFor(qint64 id) const;
     [[nodiscard]] static QString playText(const library::LibraryEntry& entry);
     [[nodiscard]] static QString readyCaption(const library::LibraryEntry& entry);
+    [[nodiscard]] static QString readyBrief(const library::LibraryEntry& entry);
     [[nodiscard]] static QString factsOf(const library::LibraryEntry& entry);
     // 0..1 of the episode it goes on with; -1 when that is not under way.
     [[nodiscard]] static double episodeProgress(const library::LibraryEntry& entry);
