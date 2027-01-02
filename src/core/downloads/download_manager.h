@@ -430,7 +430,7 @@ private:
     [[nodiscard]] static bool isExpiredPendingJdCancel(const PendingJdCancel& item,
                                                        const QDateTime& now);
     [[nodiscard]] PendingJdCancel pendingCancelFrom(const Task& task, const QDateTime& now) const;
-    [[nodiscard]] bool stagingInUse(const QString& destination) const;
+    [[nodiscard]] bool stagingInUse(const QString& destination, qint64 exclude_id = -1) const;
     void deferTargetJdCancels(const PendingJdTarget& target);
     void drainPendingJdCancels();
     void startPendingJdCancel(const PendingJdKey& key);

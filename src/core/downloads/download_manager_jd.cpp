@@ -218,11 +218,12 @@ void DownloadManager::releaseJd(qint64 id) {
 
 void DownloadManager::unreachedJd(qint64 id, myjd::Failure failure) {
     auto& task = tasks_[id];
+    const QString destination = task.engineDestination;
     const bool given_up = task.enginePhase == u"cancel_requested";
-    dropStaging(id); // nothing reached JDownloader
     releaseJd(id);
     if (given_up) {
         cancelled(id);
+        dropStagingIfUnused(destination);
         return;
     }
     // MEGA's quota sent it there: without JDownloader it goes on with AnimeHub's own servers,
@@ -235,6 +236,7 @@ void DownloadManager::unreachedJd(qint64 id, myjd::Failure failure) {
         task.provider.reset();
         task.jdUnreachable = true;
         task.state = TaskState::Queued;
+        dropStagingIfUnused(destination);
         store(task);
         pump();
         return;
@@ -249,12 +251,38 @@ void DownloadManager::unreachedJd(qint64 id, myjd::Failure failure) {
 }
 
 void DownloadManager::dropStaging(qint64 id) {
-    const auto& path = tasks_[id].engineDestination;
-    if (!path.isEmpty() && QFileInfo(path).isDir())
-        removeStaging(path);
+    const auto it = tasks_.constFind(id);
+    if (it == tasks_.cend() || it->engineDestination.isEmpty() || stopping_) {
+        return;
+    }
+    const QString destination = it->engineDestination;
+    const QString parent =
+        QFileInfo(QDir::cleanPath(QDir::fromNativeSeparators(destination))).path();
+    if (parent.isEmpty()) {
+        return;
+    }
+    disks_.requests().ask(
+        {.who = this, .paths = {.folders = {parent}}, .act = [this, id, destination, parent] {
+             disks_.lookAgain();
+             if (stopping_ || isAway(disks_.folder(parent)) || stagingInUse(destination, id)) {
+                 return;
+             }
+             if (const auto current = tasks_.constFind(id);
+                 current != tasks_.cend() && !current->beingCancelled() &&
+                 current->state != TaskState::Cancelled && current->state != TaskState::Failed &&
+                 current->state != TaskState::Completed &&
+                 QDir::cleanPath(QDir::fromNativeSeparators(current->engineDestination))
+                         .compare(QDir::cleanPath(QDir::fromNativeSeparators(destination)),
+                                  util::kPathCase) == 0) {
+                 return;
+             }
+             if (QFileInfo(destination).isDir()) {
+                 removeStaging(destination);
+             }
+         }});
 }
 
-bool DownloadManager::stagingInUse(const QString& destination) const {
+bool DownloadManager::stagingInUse(const QString& destination, qint64 exclude_id) const {
     if (destination.isEmpty()) {
         return false;
     }
@@ -264,8 +292,8 @@ bool DownloadManager::stagingInUse(const QString& destination) const {
                                            .compare(target, util::kPathCase) == 0;
     };
     for (const auto& task : std::as_const(tasks_)) {
-        if (task.state != TaskState::Completed && task.state != TaskState::Cancelled &&
-            matches(task.engineDestination)) {
+        if (task.id != exclude_id && task.state != TaskState::Completed &&
+            task.state != TaskState::Cancelled && matches(task.engineDestination)) {
             return true;
         }
     }
@@ -278,9 +306,24 @@ bool DownloadManager::stagingInUse(const QString& destination) const {
 }
 
 void DownloadManager::dropStagingIfUnused(const QString& destination) {
-    if (!destination.isEmpty() && !stagingInUse(destination) && QFileInfo(destination).isDir()) {
-        removeStaging(destination);
+    if (destination.isEmpty() || stopping_ || stagingInUse(destination)) {
+        return;
     }
+    const QString parent =
+        QFileInfo(QDir::cleanPath(QDir::fromNativeSeparators(destination))).path();
+    if (parent.isEmpty()) {
+        return;
+    }
+    disks_.requests().ask(
+        {.who = this, .paths = {.folders = {parent}}, .act = [this, destination, parent] {
+             disks_.lookAgain();
+             if (stopping_ || stagingInUse(destination) || isAway(disks_.folder(parent))) {
+                 return;
+             }
+             if (QFileInfo(destination).isDir()) {
+                 removeStaging(destination);
+             }
+         }});
 }
 
 void DownloadManager::submitJd(qint64 id, const QList<api::ResolvedLink>& links) {

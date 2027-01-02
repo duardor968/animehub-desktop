@@ -3504,6 +3504,94 @@ private slots:
                                   qPrintable(told()), kDownloadTestTimeout);
     }
 
+    // Seam (queue-away x jd-offline-cancel): pending JD cancel cleanup and legacy startup staging
+    // cleanup route through DiskRequests off the UI thread and fail closed on a replaced disk.
+    void pendingJdCancelAndLegacyStagingDropWaitOffThreadAndRespectReplacedDisk() {
+        using downloads::DownloadEngine;
+        using downloads::TaskState;
+
+        // 1) finishPendingJdCancel on a sleeping disk waits via DiskRequests, then cleans on wake.
+        auto jd_server = std::make_unique<HttpTestServer>();
+        QVERIFY(jd_server->listen());
+        const auto port = static_cast<quint16>(jd_server->url().port());
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*jd_server);
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        f_.jdEndpoint = jd_server->url();
+        app_->pages[kBebop]->download(3);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        const auto id = f_.taskFor(kBebop, 3)->id;
+        const auto staging = f_.taskOf(id)->engineDestination;
+        QVERIFY(QFileInfo::exists(staging));
+
+        jd_server.reset();
+        f_.manager->cancel(id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.manager->pendingJdCancelCount(), 1, kDownloadTestTimeout);
+        QVERIFY(QFileInfo::exists(staging));
+
+        idle();
+        disk_->hang();
+        const auto wake_guard = qScopeGuard([this] { disk_->answer(); });
+        (void)disk_->takeWindowCalls();
+        jd_server = std::make_unique<HttpTestServer>();
+        jd.install(*jd_server);
+        QVERIFY(jd_server->listen(port));
+        f_.manager->retryPendingJdCancels();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.manager->pendingJdCancelCount(), 0, kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(disk_->waiting() > 0, kDownloadTestTimeout);
+        QVERIFY(QFileInfo::exists(staging)); // never touched synchronously while disk sleeps
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        QCOMPARE(disk_->answer(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(staging), kDownloadTestTimeout);
+
+        // 2) finishPendingJdCancel on a replaced disk never deletes the replacement disk's folder.
+        const auto decoy_staging =
+            QFileInfo(pathOf(kBebop, 1)).absolutePath() + u"/.jd-replaced-staging-test"_s;
+        downloads::PendingJdCancel pending;
+        pending.engine = DownloadEngine::JDownloaderLocal;
+        pending.engineEndpoint = jd_server->url().toString();
+        pending.engineJobId = 9001;
+        pending.engineDestination = decoy_staging;
+        pending.createdAt = QDateTime::currentDateTimeUtc();
+        stop();
+        QVERIFY(f_.repository->write({.addPendingJdCancels = {pending}}));
+        disk_->unplug(u"another disk"_s);
+        QVERIFY(QDir().mkpath(decoy_staging));
+        FakeTransferEngine::writeBytes(decoy_staging + u"/keep.txt"_s, "other");
+        start();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.manager->pendingJdCancelCount(), 0, kDownloadTestTimeout);
+        idle();
+        QVERIFY(QFileInfo::exists(decoy_staging + u"/keep.txt"_s));
+        disk_->plug();
+
+        // 3) Startup legacy self-heal (Failed + beingCancelled + engineJobId <= 0) routes through
+        // DiskRequests after disks_.start() and waits off-thread when the disk sleeps.
+        const auto legacy_staging =
+            QFileInfo(pathOf(kBebop, 1)).absolutePath() + u"/.jd-legacy-staging-test"_s;
+        QVERIFY(QDir().mkpath(legacy_staging));
+        auto legacy = f_.repository->create(kBebop, 3, titleOf(kBebop), api::Audio::Sub,
+                                            downloads::TaskOrigin::Manual,
+                                            f_.episodePath(kBebop, 3) + u".mp4"_s);
+        QVERIFY(legacy);
+        legacy->state = TaskState::Failed;
+        legacy->engine = DownloadEngine::JDownloaderLocal;
+        legacy->engineEndpoint = jd_server->url().toString();
+        legacy->engineJobId = 0;
+        legacy->engineSubmission = u"legacy-sub"_s;
+        legacy->enginePhase = u"cancelling"_s;
+        legacy->engineDestination = legacy_staging;
+        stop();
+        QVERIFY(f_.repository->save(*legacy));
+        disk_->hang();
+        (void)disk_->takeWindowCalls();
+        start();
+        QTRY_VERIFY_WITH_TIMEOUT(disk_->waiting() > 0, kDownloadTestTimeout);
+        QVERIFY(QFileInfo::exists(legacy_staging));
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        QCOMPARE(disk_->answer(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(legacy_staging), kDownloadTestTimeout);
+    }
+
 private:
     // As the page of an anime offers it.
     void useTheOther() {

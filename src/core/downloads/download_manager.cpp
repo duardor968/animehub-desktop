@@ -377,10 +377,10 @@ void DownloadManager::start(bool transfers) {
                 pending_jd_cancels_.insert(key, PendingJdLive{.item = item});
             }
         }
+        disks_.start(settings_().directory);
         for (const auto& destination : std::as_const(legacy_staging_to_drop)) {
             dropStagingIfUnused(destination);
         }
-        disks_.start(settings_().directory);
     }
     syncForcedActiveCount(false);
     emit loaded();
