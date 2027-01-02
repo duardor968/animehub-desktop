@@ -3309,18 +3309,26 @@ def schedule(app):
         expect(tbox[0] - 0.5 <= wbox[0] and wbox[0] + wbox[2] <= tbox[0] + tbox[2] + 0.5,
                f"week tab unclipped inside DayTabs ({where}): tabs={tbox}, week={wbox}")  # fmt: skip
 
+    def day_labels(is_compact):
+        return ("Mié 18", "Vie 20", "Dom 22") if is_compact else ("Miércoles 18", "Viernes 20", "Domingo 22")
+
     app.js("window.width = 1366")
     app.settle()
     app.page("Horario")
     today = works()
     expect({"Ō", "Sora no Kagi", "Asagao no Rakugo"} <= today, f"Wednesday's works, not {today}")
-    expect(app.sees("Miércoles 18", type="TabButton", in_=tabs), "today keeps its real weekday and date")
+    # Windows makes no window wider than its screen (1024 px on GitHub Actions), where compact tabs apply.
+    initial_compact = app.js("window.width") < 1160
+    expect(app.js("compact", **tabs) == initial_compact,
+           f"compact={initial_compact} at {app.js('window.width')} px")  # fmt: skip
+    today_label, friday_label, sunday_label = day_labels(initial_compact)
+    expect(app.sees(today_label, type="TabButton", in_=tabs), "today keeps its real weekday and date")
     expect(not app.sees(like="Hoy ", type="TabButton", in_=tabs), "today never replaced with Hoy")
-    wed = app.find("Miércoles 18", type="TabButton", in_=tabs)[0]
-    expect(any(", hoy" in label for label in wed["labels"]), f"today's accessible name keeps hoy: {wed}")
+    wed = app.find(today_label, type="TabButton", in_=tabs)[0]
+    expect(any("Miércoles 18, hoy" in label for label in wed["labels"]), f"today's accessible name keeps hoy: {wed}")
     expect(app.js("itemAt(2).Accessible.selected && !itemAt(7).Accessible.selected", **tabs),
            "Accessible.selected mirrors checked tab")  # fmt: skip
-    check_divider_and_dot("Miércoles 18", "Domingo 22")
+    check_divider_and_dot(today_label, sunday_label)
 
     # Keyboard ←/→/Home/End walks all 8 stops (0..7) without breaking activeFocusOnTab.
     app.js("itemAt(day).forceActiveFocus(Qt.TabFocusReason)", **tabs)
@@ -3334,7 +3342,7 @@ def schedule(app):
         expect(app.js(f"itemAt({walked[-1]}).Accessible.selected", **tabs),
                f"Accessible.selected follows keyboard tab {walked[-1]}")  # fmt: skip
     expect(walked == list(range(8)), f"Home then → across all 8 tabs, not {walked}")
-    check_divider_and_dot("Miércoles 18", "Domingo 22")  # today dot stays visible on Toda la semana
+    check_divider_and_dot(today_label, sunday_label)  # today dot stays visible on Toda la semana
     app.key("Left")
     expect(app.js("currentIndex", **tabs) == 6, "← from Toda la semana to Domingo")
     app.key("End")
@@ -3346,16 +3354,18 @@ def schedule(app):
     for width in (820, 980, 1024, 1100, 1159, 1160, 1366):
         app.js(f"window.width = {width}")
         app.settle()
+        if app.js("window.width") < width:
+            break  # Windows makes no window wider than its screen, 1024 at GitHub
         want_compact = width < 1160
         expect(app.js("compact", **tabs) == want_compact, f"compact={want_compact} at {width} px")
         expect(app.js("contentWidth <= width", **tabs),
                f"day tabs fit without overflow at {width} px: "
                f"contentWidth={app.js('contentWidth', **tabs)}, width={app.js('width', **tabs)}")  # fmt: skip
         expect(app.js("contentX", **tabs) == 0, f"contentX stays 0 at {width} px")
-        today_label, sunday_label = ("Mié 18", "Dom 22") if want_compact else ("Miércoles 18", "Domingo 22")
-        expect(app.sees(today_label, type="TabButton", in_=tabs), f"{today_label!r} at {width} px")
+        w_today, _, w_sunday = day_labels(want_compact)
+        expect(app.sees(w_today, type="TabButton", in_=tabs), f"{w_today!r} at {width} px")
         expect(not app.sees(like="Hoy ", type="TabButton", in_=tabs), f"never Hoy at {width} px")
-        check_divider_and_dot(today_label, sunday_label)
+        check_divider_and_dot(w_today, w_sunday)
         tbox = app.find(**tabs)[0]["box"]
         all_tabs = app.find(type="TabButton", in_=tabs)
         expect(len(all_tabs) == 8 and len({round(t["box"][1]) for t in all_tabs}) == 1,
@@ -3375,9 +3385,9 @@ def schedule(app):
 
     app.js("window.width = 1366")
     app.settle()
-    app.click("Viernes 20")
+    app.click(friday_label, type="TabButton", in_=tabs)
     expect("Hibari Station" in works() and not works() & today, "only Friday's works")
-    check_divider_and_dot("Miércoles 18", "Domingo 22")  # today dot stays visible on another day
+    check_divider_and_dot(today_label, sunday_label)  # today dot stays visible on another day
     app.click("Solo los que sigo")
     expect("Fūrin Yokochō" not in works(), "only what the library has")
     app.click("Solo los que sigo")
