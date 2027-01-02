@@ -1134,7 +1134,10 @@ private slots:
         f_.resolveTo(
             resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
         const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
-        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved && f_.taskOf(id) &&
+                                     f_.taskOf(id)->state == TaskState::Downloading &&
+                                     !f_.taskOf(id)->engineLinkIds.isEmpty(),
+                                 kDownloadTestTimeout);
         const auto staging = f_.taskOf(id)->engineDestination;
         QVERIFY(QFileInfo(staging).isDir());
 
@@ -1296,7 +1299,10 @@ private slots:
         f_.resolveTo(
             resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
         const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
-        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved && f_.taskOf(id) &&
+                                     f_.taskOf(id)->state == TaskState::Downloading &&
+                                     !f_.taskOf(id)->engineLinkIds.isEmpty(),
+                                 kDownloadTestTimeout);
         const auto staging = f_.taskOf(id)->engineDestination;
 
         auto stuck = *f_.taskOf(id);
@@ -1429,14 +1435,18 @@ private slots:
             resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
 
         const auto id1 = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
-        QTRY_VERIFY_WITH_TIMEOUT(job_moved.value(77), kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(job_moved.value(77) && f_.taskOf(id1) &&
+                                     f_.taskOf(id1)->state == TaskState::Downloading &&
+                                     !f_.taskOf(id1)->engineLinkIds.isEmpty(),
+                                 kDownloadTestTimeout);
         const auto staging1 = f_.taskOf(id1)->engineDestination;
         QVERIFY(QFileInfo(staging1).isDir());
 
         // Take JD offline and cancel the first download.
+        // Windows TCP connect() to a closed loopback port retries SYN for ~2-15 s under CI load.
         jd_server.reset();
         f_.manager->cancelAll({id1});
-        QTRY_VERIFY_WITH_TIMEOUT(!f_.manager->activeTaskFor(kFrieren, 1), kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(!f_.manager->activeTaskFor(kFrieren, 1), 2 * kDownloadTestTimeout);
 
         // Bring JD back online and immediately re-download the exact same episode.
         jd_server = std::make_unique<HttpTestServer>();
@@ -1625,14 +1635,18 @@ private slots:
             resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
 
         const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
-        QTRY_VERIFY_WITH_TIMEOUT(job_moved.value(77), kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(job_moved.value(77) && f_.taskOf(id) &&
+                                     f_.taskOf(id)->state == TaskState::Downloading &&
+                                     !f_.taskOf(id)->engineLinkIds.isEmpty(),
+                                 kDownloadTestTimeout);
         const auto staging1 = f_.taskOf(id)->engineDestination;
         QVERIFY(QFileInfo(staging1).isDir());
 
         // JD goes offline; user removes task, then presses Undo (Ctrl+Z -> putBack).
+        // Windows TCP connect() to a closed loopback port retries SYN for ~2-15 s under CI load.
         jd_server.reset();
         const auto before = f_.manager->removeAll({id});
-        QTRY_VERIFY_WITH_TIMEOUT(!f_.taskOf(id), kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(!f_.taskOf(id), 2 * kDownloadTestTimeout);
         QCOMPARE(f_.manager->pendingJdCancelCount(), 1);
 
         QCOMPARE(f_.manager->putBack(before), 1);

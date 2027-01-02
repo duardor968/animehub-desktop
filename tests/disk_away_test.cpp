@@ -3529,14 +3529,18 @@ private slots:
         f_.downloadEngine = DownloadEngine::JDownloaderLocal;
         f_.jdEndpoint = jd_server->url();
         app_->pages[kBebop]->download(3);
-        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved && f_.taskFor(kBebop, 3) &&
+                                     f_.taskFor(kBebop, 3)->state == TaskState::Downloading &&
+                                     !f_.taskFor(kBebop, 3)->engineLinkIds.isEmpty(),
+                                 kDownloadTestTimeout);
         const auto id = f_.taskFor(kBebop, 3)->id;
         const auto staging = f_.taskOf(id)->engineDestination;
         QVERIFY(QFileInfo::exists(staging));
 
+        // Windows TCP connect() to a closed loopback port retries SYN for ~2-15 s under CI load.
         jd_server.reset();
         f_.manager->cancel(id);
-        QTRY_COMPARE_WITH_TIMEOUT(f_.manager->pendingJdCancelCount(), 1, kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.manager->pendingJdCancelCount(), 1, 2 * kDownloadTestTimeout);
         QVERIFY(QFileInfo::exists(staging));
 
         idle();

@@ -3856,12 +3856,18 @@ private slots:
 
         // Ep. 1: active Downloading in JD (job 77).
         const auto id1 = *f.manager->enqueue(slug, 1, testing::titleOf(slug), TaskOrigin::Manual);
-        QTRY_VERIFY_WITH_TIMEOUT(job_moved.value(77), testing::kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(job_moved.value(77) && f.taskOf(id1) &&
+                                     f.taskOf(id1)->state == TaskState::Downloading &&
+                                     !f.taskOf(id1)->engineLinkIds.isEmpty(),
+                                 testing::kDownloadTestTimeout);
         const auto staging1 = f.taskOf(id1)->engineDestination;
 
         // Ep. 2: handed-over JD task (job 78) that already Failed while JD was offline.
         const auto id2 = *f.manager->enqueue(slug, 2, testing::titleOf(slug), TaskOrigin::Manual);
-        QTRY_VERIFY_WITH_TIMEOUT(job_moved.value(78), testing::kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(job_moved.value(78) && f.taskOf(id2) &&
+                                     f.taskOf(id2)->state == TaskState::Downloading &&
+                                     !f.taskOf(id2)->engineLinkIds.isEmpty(),
+                                 testing::kDownloadTestTimeout);
         const auto staging2 = f.taskOf(id2)->engineDestination;
         auto failed_jd = *f.taskOf(id2);
         failed_jd.state = TaskState::Failed;
@@ -3898,6 +3904,7 @@ private slots:
         QVERIFY(model.contains(slug));
 
         // Take JD offline, then remove the anime from the library.
+        // Windows TCP connect() to a closed loopback port retries SYN for ~2-15 s under CI load.
         jd_server.reset();
         QSignalSpy deferred(f.manager.get(), &downloads::DownloadManager::jdCancelDeferred);
         QVERIFY(model.removePersonal({slug}));
@@ -3906,8 +3913,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!f.manager->activeTaskFor(slug, 1) &&
                                      !f.manager->activeTaskFor(slug, 2) &&
                                      !f.manager->activeTaskFor(slug, 3),
-                                 testing::kDownloadTestTimeout);
-        QTRY_COMPARE_WITH_TIMEOUT(deferred.size(), 1, testing::kDownloadTestTimeout);
+                                 2 * testing::kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(deferred.size(), 1, 2 * testing::kDownloadTestTimeout);
         QCOMPARE(f.manager->pendingJdCancelCount(), 2);
         QCOMPARE(f.taskOf(id1)->state, TaskState::Cancelled);
         QCOMPARE(f.taskOf(id2)->state, TaskState::Cancelled);

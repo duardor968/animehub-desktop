@@ -386,6 +386,8 @@ private slots:
             ++done;
         }));
         QCOMPARE(done, 3);
+        // Let DiskRequests reset its per-tick patience budget before the next sequential ask().
+        QCoreApplication::processEvents();
         // A folder look also populates its place so isLost() does not re-ask the window thread.
         QVERIFY(disks.requests().ask({.who = this, .paths = {.folders = {series}}, .act = [&] {
                                           QCOMPARE(asked(), 0);
@@ -465,6 +467,7 @@ private slots:
 
         // 1. FileState::Lost on the folder and its ancestors (entire download directory missing).
         QVERIFY(QDir(place).removeRecursively());
+        QCoreApplication::processEvents();
         *window = 0;
         bool ran = false;
         QVERIFY(disks.requests().ask(
@@ -492,6 +495,7 @@ private slots:
 
         // 2. FileState::Deleted on missing subfolders while the download directory itself exists.
         QVERIFY(QDir().mkpath(place));
+        QCoreApplication::processEvents();
         *window = 0;
         ran = false;
         QVERIFY(disks.requests().ask(
@@ -513,6 +517,7 @@ private slots:
 
         // 3. FileState::Replaced folders and ancestors stay Replaced.
         volume->set(u"other"_s);
+        QCoreApplication::processEvents();
         *window = 0;
         ran = false;
         QVERIFY(disks.requests().ask(
@@ -531,6 +536,7 @@ private slots:
 
         // 4. FileState::Away folders and ancestors stay Away (empty mount point -> system disk).
         volume->set(u"system"_s);
+        QCoreApplication::processEvents();
         *window = 0;
         ran = false;
         QVERIFY(disks.requests().ask(
@@ -548,6 +554,7 @@ private slots:
         QCOMPARE(persisted(), before_memory);
 
         // 5. FileState::Unknown folders stay Unknown.
+        QCoreApplication::processEvents();
         *window = 0;
         ran = false;
         QVERIFY(disks.requests().ask(
