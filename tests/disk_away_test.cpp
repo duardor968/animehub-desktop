@@ -2634,6 +2634,154 @@ private slots:
         QCOMPARE(disk_->takeWindowCalls(), 0);
     }
 
+    // Deferred bin() with two copies of an episode after unplug/plug (no intervening animeChanged)
+    // still prefetches every episode_file copy off-thread before mayGo() runs.
+    void deferredBinWithTwoCopiesMakesZeroUiDiskCalls() {
+        quiet();
+        QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+        quiet();
+        const auto ep1 = pathOf(kFrieren, 1);
+        const auto copy_dir = f_.downloadsDir + u"/second-copy"_s;
+        QVERIFY(QDir().mkpath(copy_dir));
+        const auto copy_ep1 = copy_dir + u"/ep1-copy.mkv"_s;
+        QVERIFY(QFile::copy(ep1, copy_ep1));
+        QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, copy_ep1, QFileInfo(copy_ep1).size()));
+        app_->library.announce(kFrieren);
+        quiet();
+
+        disk_->unplug(u"an empty mount point"_s);
+        app_->library.verifyFilesAsync();
+        QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(ep1), FileState::Away,
+                                  kDownloadTestTimeout);
+        QVERIFY(app_->library.markWatched(kFrieren, 1));
+        QVERIFY(app_->library.markWatched(kFrieren, 2));
+        quiet();
+        QVERIFY(!pathOf(kFrieren, 1).isEmpty());
+
+        disk_->takeWindowCalls();
+        disk_->plug();
+        QTRY_VERIFY_WITH_TIMEOUT(pathOf(kFrieren, 1).isEmpty() && !QFile::exists(ep1) &&
+                                     !QFile::exists(copy_ep1),
+                                 kDownloadTestTimeout);
+        quiet();
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        QVERIFY(isThere(kFrieren, 2));
+        QCOMPARE(refused(), QStringList{});
+    }
+
+    // Deferred bin() with a sleeping secondary copy folder waits off-thread when the main disk
+    // returns instead of touching the hung folder on the UI thread.
+    void deferredBinWithSleepingSecondaryCopyMakesZeroUiCallsToHungDisk() {
+        quiet();
+        QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+        quiet();
+        const auto ep1 = pathOf(kFrieren, 1);
+        const auto copy_dir = f_.downloadsDir + u"/second-copy"_s;
+        QVERIFY(QDir().mkpath(copy_dir));
+        const auto copy_ep1 = copy_dir + u"/ep1-copy.mkv"_s;
+        QVERIFY(QFile::copy(ep1, copy_ep1));
+        QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, copy_ep1, QFileInfo(copy_ep1).size()));
+        app_->library.announce(kFrieren);
+        quiet();
+
+        disk_->unplug(u"an empty mount point"_s);
+        app_->library.verifyFilesAsync();
+        QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(ep1), FileState::Away,
+                                  kDownloadTestTimeout);
+        QVERIFY(app_->library.markWatched(kFrieren, 1));
+        QVERIFY(app_->library.markWatched(kFrieren, 2));
+        quiet();
+        QVERIFY(!pathOf(kFrieren, 1).isEmpty());
+
+        disk_->plug();
+        disk_->hang(copy_dir);
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        emit f_.manager->disks().changed();
+        QTRY_VERIFY_WITH_TIMEOUT(disk_->waiting() > 0, kDownloadTestTimeout);
+        for (int turn = 0; turn < 6; ++turn) {
+            QCoreApplication::processEvents();
+        }
+        QVERIFY(QFile::exists(ep1) && QFile::exists(copy_ep1));
+        QCOMPARE(disk_->answer(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(pathOf(kFrieren, 1).isEmpty() && !QFile::exists(ep1) &&
+                                     !QFile::exists(copy_ep1),
+                                 kDownloadTestTimeout);
+        quiet();
+    }
+
+    // After verifyFilesAsync() marks a primary copy Away via absencesChanged() (no animeChanged),
+    // applyBestLocation() falls back to a secondary copy on a sleeping disk without any UI-thread
+    // calls to that hung disk during KeepAhead::fill().
+    void applyBestLocationFallbackToSleepingCopyAfterAbsencesChanged() {
+        quiet();
+        const auto ep2_primary = pathOf(kFrieren, 2);
+        const auto alt_dir = f_.root->filePath(u"other-disk"_s);
+        QVERIFY(QDir().mkpath(alt_dir));
+        const auto alt_ep2 = alt_dir + u"/ep2.mkv"_s;
+        QVERIFY(QFile::copy(ep2_primary, alt_ep2));
+        QVERIFY(f_.library->setEpisodeFile(kFrieren, 2, alt_ep2, QFileInfo(alt_ep2).size()));
+        app_->library.announce(kFrieren);
+        quiet();
+
+        QSignalSpy absences(&app_->library, &library::LibraryService::absencesChanged);
+        QSignalSpy anime_changed(&app_->library, &library::LibraryService::animeChanged);
+        disk_->unplug(u"an empty mount point"_s);
+        QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 3}));
+        quiet();
+        app_->library.verifyFilesAsync();
+        QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(ep2_primary), FileState::Away,
+                                  kDownloadTestTimeout);
+        QVERIFY(!absences.isEmpty());
+        QVERIFY(anime_changed.isEmpty());
+        QCOMPARE(pathOf(kFrieren, 2), alt_ep2);
+        quiet();
+
+        disk_->takeWindowCalls();
+        disk_->hang(alt_dir);
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        emit f_.manager->disks().changed();
+        QTRY_VERIFY_WITH_TIMEOUT(disk_->waiting() > 0, kDownloadTestTimeout);
+        for (int turn = 0; turn < 6; ++turn) {
+            QCoreApplication::processEvents();
+        }
+        QCOMPARE(disk_->answer(), 0);
+        quiet();
+        QCOMPARE(disk_->takeWindowCalls(), 0);
+        disk_->plug();
+    }
+
+    // Removing a secondary copy on a sleeping disk from SQLite replaces KeepAhead's tracked path
+    // set cleanly in animeChanged so KeepAhead no longer waits on the removed disk.
+    void removedSecondaryCopyDoesNotWedgeKeepAhead_data() {
+        QTest::addColumn<bool>("settled");
+        QTest::newRow("before look") << false;
+        QTest::newRow("after snapshot") << true;
+    }
+    void removedSecondaryCopyDoesNotWedgeKeepAhead() {
+        QFETCH(const bool, settled);
+        quiet();
+        const auto ep1 = pathOf(kFrieren, 1);
+        const auto alt_dir = f_.root->filePath(u"other-disk"_s);
+        QVERIFY(QDir().mkpath(alt_dir));
+        const auto alt_ep1 = alt_dir + u"/ep1-copy.mkv"_s;
+        QVERIFY(QFile::copy(ep1, alt_ep1));
+        QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, alt_ep1, QFileInfo(alt_ep1).size()));
+        app_->library.announce(kFrieren);
+        if (settled) {
+            quiet();
+        }
+
+        disk_->hang(alt_dir);
+        const auto answer = qScopeGuard([this] { disk_->answer(); });
+        QVERIFY(f_.library->removeEpisodeFile(kFrieren, 1, alt_ep1));
+        app_->library.announce(kFrieren);
+        QVERIFY(app_->library.markWatched(kFrieren, 1));
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kFrieren, 3), kDownloadTestTimeout);
+        quiet();
+        QCOMPARE(disk_->waiting(), 0);
+        QCOMPARE(disk_->answer(), 0);
+    }
+
     // Every UI-thread path that previously called into KnownDisks synchronously stays off the UI
     // thread while the disk sleeps: animeChanged (missGone), taskAdded (away), takeBack, kNoSpace,
     // KnownDisks::learn (symlink), and KeepAhead newly-due works while waiting.

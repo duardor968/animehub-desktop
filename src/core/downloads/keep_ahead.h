@@ -141,7 +141,7 @@ private:
         QSet<double> skipped; // the person does not want it downloaded by itself
         QSet<double> kept;    // the person wants it on disk, watched or not
         QHash<double, QString> onDisk;
-        QSet<QString> extraFiles;    // added to the library since snapshot(), before next look
+        QSet<QString> files;         // every episode_file path of the work in the library
         QHash<double, QString> away; // on a disk that was not there
         QSet<double> lost;           // named by the copy restored at this start, and not there
         bool unseen = false;         // the copy names some, and they have not been looked for yet

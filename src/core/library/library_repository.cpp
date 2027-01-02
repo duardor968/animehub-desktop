@@ -1277,6 +1277,10 @@ LibraryRepository::episodeStates(const QStringList& slugs) const {
         for (auto& episode : *work) {
             if (const auto own = stored.constFind(episode.number); own != stored.cend()) {
                 applyBestLocation(*own, absent_, episode);
+                episode.filePaths.reserve(own->size());
+                for (const auto& location : *own) {
+                    episode.filePaths.append(location.path);
+                }
             }
         }
     }

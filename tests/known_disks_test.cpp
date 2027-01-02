@@ -408,6 +408,171 @@ private slots:
         QCOMPARE(disks.placeOf(outside), outside);
     }
 
+    // noteFile() promotes Deleted and Lost folders and their ancestors inside the transient pool
+    // snapshot with zero UI-thread disk calls, while leaving Away, Replaced, Unknown and persistent
+    // disk memory untouched.
+    void noteFilePromotesDeletedAndLostFoldersInTransientSnapshot() {
+        const auto series = f_.downloadsDir + u"/Frieren"_s;
+        const auto deep = series + u"/Sub"_s;
+        const auto ep1 = series + u"/01.mp4"_s;
+        const auto ep3 = deep + u"/03.mp4"_s;
+        const auto unknown_dir = f_.root->filePath(u"unknown-disk"_s);
+        const auto unknown_file = unknown_dir + u"/01.mp4"_s;
+        FakeTransferEngine::writeBytes(ep1, "video");
+        FakeTransferEngine::writeBytes(ep3, "video");
+        QVERIFY(QDir().mkpath(unknown_dir));
+        QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, ep1, 5));
+        QVERIFY(f_.library->setEpisodeFile(kFrieren, 3, ep3, 5));
+
+        const auto window = std::make_shared<std::atomic<int>>(0);
+        const auto volume = std::make_shared<OneAtATime>(u"mine"_s);
+        const auto root = f_.root->path();
+        const auto place = f_.downloadsDir;
+        KnownDisks disks(
+            *f_.database,
+            [window, volume, root, place, unknown_dir,
+             here = QThread::currentThread()](const QString& path) -> platform::Volume {
+                *window += QThread::currentThread() == here ? 1 : 0;
+                if (util::isInside(path, unknown_dir)) {
+                    return {};
+                }
+                if (util::isInside(path, place)) {
+                    const auto id = volume->get();
+                    return {.id = id, .root = id == u"system" ? QDir::rootPath() : place};
+                }
+                if (util::isInside(path, root) && volume->get() == u"mine") {
+                    return {.id = u"mine"_s, .root = QDir::rootPath()};
+                }
+                return {.id = u"system"_s, .root = QDir::rootPath()};
+            },
+            std::chrono::hours(1), nullptr, untilAnswered());
+        disks.start(place);
+        QTRY_VERIFY(disks.ready());
+
+        const auto persisted = [&] {
+            QStringList rows;
+            auto q = f_.database->run(
+                u"SELECT name FROM maintenance WHERE name LIKE 'volume/%' OR name LIKE 'mount/%' "
+                u"OR name LIKE 'video/%' ORDER BY name"_s);
+            while (q && q->next()) {
+                rows.append(q->value(0).toString());
+            }
+            return rows;
+        };
+        const auto before_memory = persisted();
+        QVERIFY(!before_memory.isEmpty());
+        const auto asked = [&] { return window->exchange(0); };
+
+        // 1. FileState::Lost on the folder and its ancestors (entire download directory missing).
+        QVERIFY(QDir(place).removeRecursively());
+        *window = 0;
+        bool ran = false;
+        QVERIFY(disks.requests().ask(
+            {.who = this, .paths = {.files = {ep3}, .folders = {deep, series, place}}, .act = [&] {
+                 ran = true;
+                 QCOMPARE(disks.file(ep3), FileState::Lost);
+                 QCOMPARE(disks.folder(deep), FileState::Lost);
+                 QCOMPARE(disks.folder(series), FileState::Lost);
+                 QCOMPARE(disks.folder(place), FileState::Lost);
+                 QCOMPARE(asked(), 0);
+                 disks.noteFile(ep3, FileState::Here);
+                 QCOMPARE(disks.file(ep3), FileState::Here);
+                 QCOMPARE(disks.folder(deep), FileState::Here);
+                 QCOMPARE(disks.folder(series), FileState::Here);
+                 QCOMPARE(disks.folder(place), FileState::Here);
+                 QCOMPARE(asked(), 0);
+                 disks.noteFile(ep3, FileState::Deleted);
+                 QCOMPARE(disks.file(ep3), FileState::Deleted);
+                 QCOMPARE(asked(), 0);
+             }}));
+        QVERIFY(ran);
+        QCOMPARE(persisted(), before_memory);
+        disks.lookAgain();
+        QCOMPARE(disks.folder(place), FileState::Lost); // transient only
+
+        // 2. FileState::Deleted on missing subfolders while the download directory itself exists.
+        QVERIFY(QDir().mkpath(place));
+        *window = 0;
+        ran = false;
+        QVERIFY(disks.requests().ask(
+            {.who = this, .paths = {.files = {ep3}, .folders = {deep, series, place}}, .act = [&] {
+                 ran = true;
+                 QCOMPARE(disks.file(ep3), FileState::Deleted);
+                 QCOMPARE(disks.folder(deep), FileState::Deleted);
+                 QCOMPARE(disks.folder(series), FileState::Deleted);
+                 QCOMPARE(disks.folder(place), FileState::Here);
+                 QCOMPARE(asked(), 0);
+                 disks.noteFile(ep3, FileState::Here);
+                 QCOMPARE(disks.file(ep3), FileState::Here);
+                 QCOMPARE(disks.folder(deep), FileState::Here);
+                 QCOMPARE(disks.folder(series), FileState::Here);
+                 QCOMPARE(asked(), 0);
+             }}));
+        QVERIFY(ran);
+        QCOMPARE(persisted(), before_memory);
+
+        // 3. FileState::Replaced folders and ancestors stay Replaced.
+        volume->set(u"other"_s);
+        *window = 0;
+        ran = false;
+        QVERIFY(disks.requests().ask(
+            {.who = this, .paths = {.files = {ep1}, .folders = {series, place}}, .act = [&] {
+                 ran = true;
+                 QCOMPARE(disks.folder(series), FileState::Replaced);
+                 QCOMPARE(disks.folder(place), FileState::Replaced);
+                 QCOMPARE(asked(), 0);
+                 disks.noteFile(ep1, FileState::Here);
+                 QCOMPARE(disks.folder(series), FileState::Replaced);
+                 QCOMPARE(disks.folder(place), FileState::Replaced);
+                 QCOMPARE(asked(), 0);
+             }}));
+        QVERIFY(ran);
+        QCOMPARE(persisted(), before_memory);
+
+        // 4. FileState::Away folders and ancestors stay Away (empty mount point -> system disk).
+        volume->set(u"system"_s);
+        *window = 0;
+        ran = false;
+        QVERIFY(disks.requests().ask(
+            {.who = this, .paths = {.files = {ep1}, .folders = {series, place}}, .act = [&] {
+                 ran = true;
+                 QCOMPARE(disks.folder(series), FileState::Away);
+                 QCOMPARE(disks.folder(place), FileState::Away);
+                 QCOMPARE(asked(), 0);
+                 disks.noteFile(ep1, FileState::Here);
+                 QCOMPARE(disks.folder(series), FileState::Away);
+                 QCOMPARE(disks.folder(place), FileState::Away);
+                 QCOMPARE(asked(), 0);
+             }}));
+        QVERIFY(ran);
+        QCOMPARE(persisted(), before_memory);
+
+        // 5. FileState::Unknown folders stay Unknown.
+        *window = 0;
+        ran = false;
+        QVERIFY(disks.requests().ask(
+            {.who = this, .paths = {.files = {unknown_file}, .folders = {unknown_dir}}, .act = [&] {
+                 ran = true;
+                 QCOMPARE(disks.folder(unknown_dir), FileState::Unknown);
+                 QCOMPARE(asked(), 0);
+                 disks.noteFile(unknown_file, FileState::Here);
+                 QCOMPARE(disks.folder(unknown_dir), FileState::Unknown);
+                 QCOMPARE(asked(), 0);
+             }}));
+        QVERIFY(ran);
+        QCOMPARE(persisted(), before_memory);
+
+        // 6. Outside DiskRequests (no active pool snapshot), noteFile() is a no-op.
+        volume->set(u"mine"_s);
+        disks.lookAgain();
+        QCOMPARE(disks.folder(series), FileState::Deleted);
+        *window = 0;
+        disks.noteFile(ep1, FileState::Here);
+        QCOMPARE(asked(), 0);
+        QCOMPARE(disks.folder(series), FileState::Deleted);
+        QCOMPARE(persisted(), before_memory);
+    }
+
     // The person says that another disk is the folder's too between a look and its answer.
     void whatWasFoundWithLessIsAskedForAgain() {
         const auto path = f_.downloadsDir + u"/Frieren/01.mp4"_s;

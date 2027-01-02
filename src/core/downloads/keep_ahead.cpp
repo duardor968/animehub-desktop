@@ -237,31 +237,37 @@ void KeepAhead::start(bool acts, bool restored) {
         timer_.start();
     }
     connect(&disks, &KnownDisks::changed, this, &KeepAhead::disksChanged);
+    connect(&services_.library, &library::LibraryService::absencesChanged, this,
+            [this] { read_.clear(); });
     connect(&services_.library, &library::LibraryService::animeChanged, this,
             [this](const QString& slug) {
                 const auto work = works_.find(slug);
                 if (work == works_.end()) {
                     return;
                 }
-                if (const auto stored = services_.library.repository().filesOf(slug)) {
-                    for (const auto& file : *stored) {
-                        work->extraFiles.insert(file);
-                    }
-                }
                 bool lost_any = false;
-                if (const auto episodes = episodesOf(slug)) {
-                    for (auto it = work->onDisk.cbegin(); it != work->onDisk.cend(); ++it) {
+                const auto episodes = episodesOf(slug);
+                if (episodes) {
+                    work->files.clear();
+                    for (const auto& episode : *episodes) {
+                        for (const auto& path : episode.filePaths) {
+                            work->files.insert(path);
+                        }
+                    }
+                    for (auto it = work->onDisk.begin(); it != work->onDisk.end(); ++it) {
                         const auto* episode = find(*episodes, it.key());
                         if (!episode || episode->filePath.isEmpty()) {
                             lost_any = true;
-                            break;
+                        } else {
+                            it.value() = episode->filePath;
                         }
                     }
                 }
+                const auto gone_name = QStringLiteral("gone ") + slug;
                 if (lost_any) {
                     services_.downloads.disks().requests().ask(
                         {.who = this,
-                         .what = QStringLiteral("gone ") + slug,
+                         .what = gone_name,
                          .paths = pathsOf(slug),
                          .stands = [this, slug] { return works_.contains(slug); },
                          .act =
@@ -274,6 +280,8 @@ void KeepAhead::start(bool acts, bool restored) {
                                      missGone(slug, *work, *episodes);
                                  }
                              }});
+                } else if (episodes) {
+                    services_.downloads.disks().requests().cancel(this, gone_name);
                 }
                 later(slug);
             });
@@ -407,7 +415,7 @@ Stored<void> KeepAhead::setRule(const QString& slug, KeepAheadRule rule) {
                 snapshot(work, *episodes);
             }
             if (acts_) {
-                services_.downloads.disks().learn(work.onDisk.values());
+                services_.downloads.disks().learn(work.files.values());
             }
             works_.insert(slug, work);
         }
@@ -451,6 +459,9 @@ Stored<int> KeepAhead::bringBack(const BinnedEpisodes& binned, bool stay, int* a
                 if (const auto* episode = find(*episodes, file.number);
                     episode && !episode->filePath.isEmpty()) {
                     work->onDisk.insert(file.number, episode->filePath);
+                    for (const auto& path : episode->filePaths) {
+                        work->files.insert(path);
+                    }
                 }
             }
         }
@@ -696,18 +707,18 @@ library::DiskRequests::Paths KeepAhead::pathsOf(const QString& slug) const {
     }
     const auto work = works_.value(slug);
     bool in_directory = false;
-    for (const auto& files : {work.onDisk, work.away}) {
-        for (const auto& file : files) {
-            paths.files.append(file);
-            paths.folders.append(folderOf(file));
-            in_directory =
-                in_directory || (!directory.isEmpty() && util::isInside(file, directory));
-        }
-    }
-    for (const auto& file : work.extraFiles) {
+    const auto add = [&](const QString& file) {
         paths.files.append(file);
         paths.folders.append(folderOf(file));
         in_directory = in_directory || (!directory.isEmpty() && util::isInside(file, directory));
+    };
+    for (const auto& files : {work.onDisk, work.away}) {
+        for (const auto& file : files) {
+            add(file);
+        }
+    }
+    for (const auto& file : work.files) {
+        add(file);
     }
     for (const auto& file : work.binned) {
         paths.files.append(file.path);
@@ -948,12 +959,15 @@ Stored<KeepAhead::Reading> KeepAhead::readNow(const QString& slug) {
 
 void KeepAhead::snapshot(Work& work, const Episodes& episodes) const {
     work.onDisk.clear();
-    work.extraFiles.clear();
+    work.files.clear();
     work.watched.clear();
     work.known = static_cast<int>(episodes.size());
     for (const auto& episode : episodes) {
         if (!episode.filePath.isEmpty()) {
             work.onDisk.insert(episode.number, episode.filePath);
+        }
+        for (const auto& path : episode.filePaths) {
+            work.files.insert(path);
         }
         if (watched(episode)) {
             work.watched.insert(episode.number);
@@ -1111,12 +1125,18 @@ void KeepAhead::missGone(const QString& slug, Work& work, const Episodes& episod
 
 bool KeepAhead::wouldHide(const QString& directory, const Work& work) {
     QSet<QString> folders{directory};
+    const auto add = [&](const QString& path) {
+        if (util::isInside(path, directory)) {
+            folders.insert(folderOf(path));
+        }
+    };
     for (const auto& files : {work.onDisk, work.away}) {
         for (const auto& path : files) {
-            if (util::isInside(path, directory)) {
-                folders.insert(folderOf(path));
-            }
+            add(path);
         }
+    }
+    for (const auto& path : work.files) {
+        add(path);
     }
     return !std::ranges::all_of(folders,
                                 [this](const QString& folder) { return isUsable(folder); });
@@ -1175,12 +1195,16 @@ QStringList KeepAhead::catchUp(const QStringList& slugs, const QElapsedTimer* tu
         auto& work = works_[file.slug];
         work.away.remove(file.number);
         work.onDisk.insert(file.number, file.path); // nobody brought it, should it be read again
+        work.files.insert(file.path);
         work.reunited = true;
         forget(kAway, file.slug, file.number);
         for (auto& episode : read_[file.slug].episodes) {
             if (episode.number == file.number) {
                 episode.filePath = file.path;
                 episode.fileSize = file.size;
+                if (!episode.filePaths.contains(file.path)) {
+                    episode.filePaths.append(file.path);
+                }
             }
         }
     }
@@ -1189,9 +1213,13 @@ QStringList KeepAhead::catchUp(const QStringList& slugs, const QElapsedTimer* tu
 
 void KeepAhead::learn(const QString& slug, Work& work, const Episodes& episodes) {
     missGone(slug, work, episodes);
+    work.files.clear();
     QStringList files;
     for (const auto& episode : episodes) {
         const auto number = episode.number;
+        for (const auto& path : episode.filePaths) {
+            work.files.insert(path);
+        }
         if (!episode.filePath.isEmpty() && !work.onDisk.contains(number)) {
             files.append(episode.filePath);
             work.onDisk.insert(number, episode.filePath);
@@ -1508,6 +1536,7 @@ Stored<bool> KeepAhead::linkPresent(const QString& slug, const QString& title,
             return std::unexpected(stored.error());
         }
         work.onDisk.insert(number, path);
+        work.files.insert(path);
         missing.removeOne(number);
         linked = true;
     }

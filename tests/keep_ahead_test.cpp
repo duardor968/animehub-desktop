@@ -2254,9 +2254,13 @@ private:
             qFatal("the library was not made");
         }
         Cost cost;
+        const auto before = f_.database->statementCount();
         f_.restart();
         f_.manager->setQueueRunning(false);
-        const auto before = f_.database->statementCount();
+        if (!QTest::qWaitFor([this] { return f_.manager->disks().ready(); },
+                             kDownloadTestTimeout)) {
+            qFatal("the disks were not ready");
+        }
         const auto timed = [&cost](const std::function<void()>& turn) {
             QElapsedTimer timer;
             timer.start();

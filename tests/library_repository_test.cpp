@@ -910,6 +910,8 @@ private slots:
         QCOMPARE((*repository_->episode(slug, 1))->filePath, path);
         QCOMPARE(repository_->episodes(slug)->first().filePath, path);
         QCOMPARE(repository_->episodeStates({slug})->value(slug).first().filePath, path);
+        QCOMPARE(repository_->episodeStates({slug})->value(slug).first().filePaths,
+                 (QStringList{missing, path}));
         QCOMPARE(repository_->filesOf(slug)->size(), 2);
         QCOMPARE((*repository_->entry(slug))->downloadedBytes, 10);
         QNetworkAccessManager network;

@@ -111,6 +111,7 @@ struct EpisodeState {
     QDateTime stateAt;
     QString filePath;
     qint64 fileSize = 0;
+    QStringList filePaths; // every copy in episode_file, by media_file id
 };
 
 // A video on disk and every episode it holds.
