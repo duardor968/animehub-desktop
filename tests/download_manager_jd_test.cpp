@@ -1192,7 +1192,10 @@ private slots:
             resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
 
         const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
-        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved && f_.taskOf(id) &&
+                                     f_.taskOf(id)->state == TaskState::Downloading &&
+                                     !f_.taskOf(id)->engineLinkIds.isEmpty(),
+                                 kDownloadTestTimeout);
         const auto staging = f_.taskOf(id)->engineDestination;
         QVERIFY(QFileInfo(staging).isDir());
 
@@ -1223,8 +1226,9 @@ private slots:
         } else {
             f_.manager->cancelAll({id});
         }
-        QTRY_VERIFY_WITH_TIMEOUT(!f_.manager->activeTaskFor(kFrieren, 1), kDownloadTestTimeout);
-        QTRY_COMPARE_WITH_TIMEOUT(deferred.size(), 1, kDownloadTestTimeout);
+        // Windows TCP connect() to a closed loopback port retries SYN for ~2-15 s under CI load.
+        QTRY_VERIFY_WITH_TIMEOUT(!f_.manager->activeTaskFor(kFrieren, 1), 2 * kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(deferred.size(), 1, 2 * kDownloadTestTimeout);
         QCOMPARE(f_.manager->pendingJdCancelCount(), 1);
         if (remove) {
             QVERIFY(!f_.taskOf(id));
@@ -1741,7 +1745,13 @@ private slots:
 
         const auto id1 = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
         const auto id2 = *f_.manager->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual);
-        QTRY_VERIFY_WITH_TIMEOUT(moved.value(77) && moved.value(78), kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(moved.value(77) && moved.value(78) && f_.taskOf(id1) &&
+                                     f_.taskOf(id2) &&
+                                     f_.taskOf(id1)->state == TaskState::Downloading &&
+                                     f_.taskOf(id2)->state == TaskState::Downloading &&
+                                     !f_.taskOf(id1)->engineLinkIds.isEmpty() &&
+                                     !f_.taskOf(id2)->engineLinkIds.isEmpty(),
+                                 kDownloadTestTimeout);
 
         // Put ep 1 in Failed + Engine while ep 2 stays healthy and keeps polling the same target.
         auto failed = *f_.taskOf(id1);

@@ -1757,18 +1757,28 @@ private slots:
     void aFolderIsOpenedAsItIsNow() {
         auto& page = *app_->pages[kBebop];
         const auto folder = QFileInfo(pathOf(kBebop, 1)).absolutePath();
+        const auto ask_open = [&](auto act) {
+            idle();
+            app_->said.clear();
+            const auto shown_before = app_->shown.size();
+            act();
+            if (!QTest::qWaitFor(
+                    [&] { return app_->shown.size() > shown_before || !app_->said.isEmpty(); },
+                    kDownloadTestTimeout)) {
+                return QStringLiteral("<timeout>");
+            }
+            return app_->said.isEmpty() ? QString() : app_->said.last();
+        };
         const auto open = [&] {
             app_->shown.clear();
-            QCoreApplication::processEvents();
-            QStringList said{app_->says([&page] { page.openFolder(); })};
-            QCoreApplication::processEvents();
-            said << app_->says([this] { app_->downloads.openSeriesFolder(kBebop); });
+            QStringList said{ask_open([&page] { page.openFolder(); })};
+            said << ask_open([this] { app_->downloads.openSeriesFolder(kBebop); });
             return said;
         };
         QCOMPARE(open(), (QStringList{QString(), QString()}));
         QCOMPARE(app_->shown, (QStringList{folder, folder}));
         disk_->unplug(u"nothing"_s);
-        QCOMPARE(app_->says([this] { app_->downloads.openSeriesFolder(kBebop); }), kAway + u'.');
+        QCOMPARE(ask_open([this] { app_->downloads.openSeriesFolder(kBebop); }), kAway + u'.');
         disk_->plug();
         QCOMPARE(open(), (QStringList{QString(), QString()}));
         disk_->unplug(u"nothing"_s);
