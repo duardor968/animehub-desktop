@@ -413,6 +413,7 @@ Item {
         const move = first < top ? first - top : Math.max(0, Math.min(first - top, last - bottom))
         const to = Math.max(0, scroll.contentY + move)
         const most = Math.max(0, scroll.contentHeight - scroll.height)
+        wheelScroll.cancelAnimation()
         scroll.contentY = Math.min(most, to)
         if (!released.running && !scroll.settling)
             returned = null
@@ -451,7 +452,7 @@ Item {
             Qt.callLater(makeRoom)
         }
         ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
-        WheelScroll {}
+        WheelScroll { id: wheelScroll }
 
         // Under the last row there is room for the bar of the chosen ones. As the bar goes that stays
         // for as long as it is on view: nothing moves for it.

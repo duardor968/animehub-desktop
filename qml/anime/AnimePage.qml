@@ -95,6 +95,7 @@ Item {
     function land() {
         if (!returns)
             return
+        wheelScroll.cancelAnimation()
         list.forceLayout()
         if (returning.row < list.count && !list.itemAtIndex(returning.row))
             list.positionViewAtIndex(returning.row, ListView.Beginning)
@@ -112,6 +113,7 @@ Item {
         function onSlugChanged() {
             const returning = Boolean(page.ApplicationWindow.window?.travelling)
             const slug = page.view.slug
+            wheelScroll.cancelAnimation()
             confirm.close()
             page.keepPlace()
             page.shownSlug = slug
@@ -176,6 +178,7 @@ Item {
         }
         const number = sought
         sought = -1
+        wheelScroll.cancelAnimation()
         moved()
         // Once the header has the height it will have.
         Qt.callLater(() => {
@@ -183,6 +186,7 @@ Item {
             const row = card >= 0 ? episodes.rows.rowOfCards() : episodes.rows.rowOf(number)
             if (row < 0)
                 return
+            wheelScroll.cancelAnimation()
             list.positionViewAtIndex(row, ListView.Center)
             list.forceLayout()
             list.positionViewAtIndex(row, ListView.Center)
@@ -206,6 +210,7 @@ Item {
 
     // The head of the episodes just under the tabs.
     function showEpisodes() {
+        wheelScroll.cancelAnimation()
         moved()
         const end = list.originY + list.contentHeight + list.bottomMargin - list.height
         list.contentY = Math.max(list.originY, Math.min(head.y + head.episodesY - clear - bar.height - 8, end))
@@ -219,6 +224,7 @@ Item {
         if (by === undefined)
             return
         event.accepted = true
+        wheelScroll.cancelAnimation()
         moved()
         const end = list.originY + list.contentHeight + list.bottomMargin - list.height
         list.contentY = Math.max(list.originY, Math.min(list.contentY + by, end))
@@ -257,6 +263,7 @@ Item {
         const by = top < over || item.height > foot - over ? top - over : Math.max(0, bottom - foot)
         if (by === 0)
             return
+        wheelScroll.cancelAnimation()
         moved()
         const end = list.originY + list.contentHeight + list.bottomMargin - list.height
         list.contentY = Math.max(list.originY, Math.min(list.contentY + by, end))
@@ -337,6 +344,7 @@ Item {
     // An episode by its row in the list and, if it is one of the next ones, its card there.
     function enterEpisode(row, card, reason) {
         if (!list.itemAtIndex(row)) {
+            wheelScroll.cancelAnimation()
             list.positionViewAtIndex(row, ListView.Contain)
             list.forceLayout()
         }
@@ -629,6 +637,7 @@ Item {
             onPressedChanged: if (pressed) page.moved()
         }
         WheelScroll {
+            id: wheelScroll
             onWheeled: {
                 page.moved()
                 page.sought = -1

@@ -7,7 +7,7 @@ import QtQuick.Templates as T
 // Three input paths:
 //   1. Native pixelDelta (Linux Wayland/libinput, macOS): exact 1:1 contentY -= pixelDelta.y, 0 ms lag.
 //   2. Windows Precision Touchpad / high-res continuous wheel (pixelDelta.y === 0, fractional
-//      angleDelta.y % 120 !== 0 OR dual-axis pan OR within 240 ms sticky gesture latch):
+//      angleDelta.y % 120 !== 0 OR dual-axis pan OR within 240 ms monotonic gesture latch):
 //      0 ms lag, 0 boost, lossless floating-point displacement at 96 px / 120u scaled by wheelScrollLines.
 //   3. Discrete notched mouse wheel (pixelDelta.y === 0, abs(angleDelta.y) % 120 === 0, outside latch):
 //      100 px / notch scaled by wheelScrollLines, animated with adaptive OutCubic (135 -> 95 ms)
@@ -22,7 +22,7 @@ WheelHandler {
     property int minGlideDuration: 95
     property int maxGlideDuration: 135
 
-    readonly property bool animating: glideAnim.running
+    readonly property bool animating: glideAnim.running || restarting
     readonly property bool scrollable: view !== null && view.interactive && view.visible
         && view.flickableDirection !== Flickable.HorizontalFlick
         && (view.contentHeight + view.topMargin + view.bottomMargin - view.height) > 0.5
@@ -33,7 +33,9 @@ WheelHandler {
     property real goalY: 0
     property real animatedY: 0
     property real queuedNotches: 0
-    property double highResUntilMs: 0
+    property int glideDir: 0
+    property bool restarting: false
+    property bool directActive: false
     property bool applyingY: false
     property real lastAppliedY: 0
 
@@ -62,7 +64,8 @@ WheelHandler {
     }
 
     function scrollLinesScale(): real {
-        const lines = Math.max(1, Application.styleHints.wheelScrollLines || 3)
+        const raw = Application.styleHints.wheelScrollLines
+        const lines = raw > 0 ? raw : 3
         return lines / 3.0
     }
 
@@ -77,12 +80,14 @@ WheelHandler {
         if (glideAnim.running)
             glideAnim.stop()
         queuedNotches = 0
+        glideDir = 0
     }
 
-    // Full reset: stops wheel animation and clears the touchpad gesture latch.
+    // Full reset: stops wheel animation, clears the touchpad gesture latch and floating accumulator.
     function cancelAnimation() {
         stopWheelAnimation()
-        highResUntilMs = 0
+        highResLatch.stop()
+        directActive = false
     }
 
     function setContentY(nextY: real) {
@@ -94,35 +99,46 @@ WheelHandler {
         applyingY = false
     }
 
-    function classifyInput(pixelY: real, angleX: real, angleY: real, now: double): string {
+    function classifyInput(pixelY: real, angleX: real, angleY: real): string {
         if (pixelY !== 0)
             return "pixel"
         const absY = Math.abs(angleY)
-        if ((absY % 120 !== 0) || (angleX !== 0 && angleY !== 0) || (now <= highResUntilMs))
+        if ((absY % 120 !== 0) || (angleX !== 0 && angleY !== 0) || highResLatch.running)
             return "highRes"
         return "wheel"
     }
 
-    function applyPixelDelta(pixelY: real, now: double) {
-        highResUntilMs = now + 240
+    // Lossless floating-point accumulation across subpixel frames (even when view.pixelAligned rounds contentY).
+    function applyDirectStep(stepPx: real) {
+        highResLatch.restart()
         stopWheelAnimation()
-        const nextY = clampY(view.contentY - pixelY)
+        const baseY = (directActive && Math.abs(view.contentY - lastAppliedY) <= 0.5)
+            ? goalY : view.contentY
+        const lo = minY()
+        const hi = maxY()
+        const nextY = Math.max(lo, Math.min(baseY + stepPx, hi))
         setContentY(nextY)
-        goalY = view.contentY
+        if (nextY === lo || nextY === hi) {
+            goalY = view.contentY
+            directActive = false
+        } else {
+            goalY = nextY
+            directActive = true
+        }
         showBar()
     }
 
-    function applyHighResTouchpad(angleY: real, now: double) {
-        highResUntilMs = now + 240
-        stopWheelAnimation()
+    function applyPixelDelta(pixelY: real) {
+        applyDirectStep(-pixelY)
+    }
+
+    function applyHighResTouchpad(angleY: real) {
         const stepPx = (-angleY / 120.0) * scrollLinesScale() * touchpadPxPer120
-        const nextY = clampY(view.contentY + stepPx)
-        setContentY(nextY)
-        goalY = view.contentY
-        showBar()
+        applyDirectStep(stepPx)
     }
 
     function applyDiscreteWheel(angleY: real) {
+        directActive = false
         const notches = -angleY / 120.0
         const dir = notches > 0 ? 1 : -1
         const stepPx = notches * scrollLinesScale() * notchPx
@@ -137,8 +153,8 @@ WheelHandler {
         }
 
         // Accumulate onto goalY only while gliding in the same direction; reverse immediately from live contentY.
-        const sameGlideDir = glideAnim.running
-            && ((dir > 0 && goalY >= view.contentY) || (dir < 0 && goalY <= view.contentY))
+        const sameGlideDir = glideAnim.running && glideDir === dir
+            && ((dir > 0 && goalY > view.contentY) || (dir < 0 && goalY < view.contentY))
         const baseY = sameGlideDir ? goalY : view.contentY
         const nextY = clampY(baseY + stepPx)
         goalY = nextY
@@ -156,14 +172,23 @@ WheelHandler {
         const factor = Math.min(1.0, Math.max(0.0, (nextQueued - 1.0) / 2.0))
         const adaptiveMs = Math.round(maxGlideDuration - factor * (maxGlideDuration - minGlideDuration))
 
-        glideAnim.stop()
-        queuedNotches = nextQueued
-        lastAppliedY = view.contentY
-        animatedY = view.contentY
-        glideAnim.from = view.contentY
-        glideAnim.to = nextY
-        glideAnim.duration = adaptiveMs
-        glideAnim.start()
+        const wasRunning = glideAnim.running
+        if (wasRunning)
+            restarting = true
+        try {
+            if (wasRunning)
+                glideAnim.stop()
+            queuedNotches = nextQueued
+            glideDir = dir
+            lastAppliedY = view.contentY
+            animatedY = view.contentY
+            glideAnim.from = view.contentY
+            glideAnim.to = nextY
+            glideAnim.duration = adaptiveMs
+            glideAnim.start()
+        } finally {
+            restarting = false
+        }
         showBar()
     }
 
@@ -217,15 +242,21 @@ WheelHandler {
             view.cancelFlick()
 
         event.accepted = true
-        const now = Date.now()
-        const kind = classifyInput(py, ax, ay, now)
+        const kind = classifyInput(py, ax, ay)
         if (kind === "pixel")
-            applyPixelDelta(py, now)
+            applyPixelDelta(py)
         else if (kind === "highRes")
-            applyHighResTouchpad(ay, now)
+            applyHighResTouchpad(ay)
         else
             applyDiscreteWheel(ay)
         wheeled()
+    }
+
+    readonly property Timer _highResLatch: Timer {
+        id: highResLatch
+        interval: 240
+        repeat: false
+        onTriggered: root.directActive = false
     }
 
     readonly property NumberAnimation _glide: NumberAnimation {
@@ -236,6 +267,7 @@ WheelHandler {
         easing.type: Easing.OutCubic
         onFinished: {
             root.queuedNotches = 0
+            root.glideDir = 0
             root.showBar()
         }
     }
@@ -255,9 +287,13 @@ WheelHandler {
                 root.cancelAnimation()
         }
         function onContentYChanged() {
-            if (root.animating && !root.applyingY && root.view
-                    && Math.abs(root.view.contentY - root.lastAppliedY) > 0.5)
-                root.stopWheelAnimation()
+            if (root.applyingY || !root.view)
+                return
+            if (Math.abs(root.view.contentY - root.lastAppliedY) > 0.5) {
+                if (root.animating)
+                    root.stopWheelAnimation()
+                root.directActive = false
+            }
         }
     }
 

@@ -48,7 +48,7 @@ ModalDialog {
             { name: "No reconocidos", rows: backup.unknownVideos, files: true }
         ].filter(one => one.rows.length > 0)
         list = 0
-        view.positionViewAtBeginning()
+        view.toStart()
         if (visible)
             Qt.callLater(giveKeyboard)
     }
@@ -127,7 +127,7 @@ ModalDialog {
                     selected: dialog.list === index
                     onClicked: {
                         dialog.list = index
-                        view.positionViewAtBeginning()
+                        view.toStart()
                     }
                 }
             }

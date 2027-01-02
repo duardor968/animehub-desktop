@@ -343,11 +343,13 @@ Item {
 
         // With its margin, which positionViewAtBeginning() leaves out.
         function toStart() {
+            wheelScroll.cancelAnimation()
             positionViewAtBeginning()
             contentY = originY - topMargin
         }
         // In sight, clear of the bar over the foot.
         function show(row) {
+            wheelScroll.cancelAnimation()
             positionViewAtIndex(row, ListView.Contain)
             const item = itemAtIndex(row)
             const under = item ? item.y + item.height - (contentY + height - pinnedBottom) : 0
@@ -373,6 +375,7 @@ Item {
             onPressedChanged: if (!pressed) list.scrolled = !list.atYBeginning
         }
         WheelScroll {
+            id: wheelScroll
             onWheeled: list.scrolled = animating || !list.atYBeginning
             onAnimatingChanged: if (!animating) list.scrolled = !list.atYBeginning
         }

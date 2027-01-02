@@ -11,6 +11,11 @@ ListView {
     property var rows: []
     property bool pictured: true
 
+    function toStart() {
+        wheelScroll.cancelAnimation()
+        positionViewAtBeginning()
+    }
+
     clip: true
     model: rows.length
     reuseItems: true
@@ -19,7 +24,7 @@ ListView {
     Keys.onUpPressed: flick(0, 700)
     Keys.onDownPressed: flick(0, -700)
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
-    WheelScroll {}
+    WheelScroll { id: wheelScroll }
     Accessible.role: Accessible.List
 
     delegate: WorkLine {

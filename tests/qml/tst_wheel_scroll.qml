@@ -125,6 +125,24 @@ Item {
         }
     }
 
+    // pixelAligned Flickable with sub-0.5 px touchpad steps (48 / 120 = 0.4 px per unit) to verify no stall.
+    Flickable {
+        id: subpixelFlickable
+        x: 210
+        y: 310
+        width: 200
+        height: 160
+        contentWidth: width
+        contentHeight: 1600
+        pixelAligned: true
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+        WheelScroll {
+            id: subpixelWheel
+            touchpadPxPer120: 48
+        }
+    }
+
     TestCase {
         name: "WheelScroll"
         when: windowShown
@@ -135,8 +153,15 @@ Item {
             signalName: "wheeled"
         }
 
+        SignalSpy {
+            id: animatingSpy
+            target: wheelScroll
+            signalName: "animatingChanged"
+        }
+
         function scale(): real {
-            const lines = Math.max(1, Application.styleHints.wheelScrollLines || 3)
+            const raw = Application.styleHints.wheelScrollLines
+            const lines = raw > 0 ? raw : 3
             return lines / 3.0
         }
 
@@ -146,23 +171,31 @@ Item {
             originWheel.cancelAnimation()
             outerWheel.cancelAnimation()
             innerWheel.cancelAnimation()
+            subpixelWheel.cancelAnimation()
             scroller.visible = true
             scroller.contentY = 0
             shiftChild.shiftCount = 0
             outerScroll.contentY = 0
+            subpixelFlickable.contentY = 0
             const svFlickable = scrollView.contentItem as Flickable
-            if (svFlickable)
+            if (svFlickable) {
+                svFlickable.visible = false
+                svFlickable.visible = true
                 svFlickable.contentY = 0
+            }
             wheeledSpy.clear()
+            animatingSpy.clear()
         }
 
         function cleanup() {
             Tokens.unseen = false
             wheelScroll.cancelAnimation()
+            subpixelWheel.cancelAnimation()
             scroller.visible = true
         }
 
-        // 1. Windows Precision Touchpad: 10 x angleDelta = -12 @ 16 ms, pixelDelta = (0,0) -> exact 96.0 px, 0 ms lag.
+        // 1. Windows Precision Touchpad: 10 x angleDelta = -12 @ 16 ms, pixelDelta = (0,0) -> exact 96.0 px, 0 ms lag,
+        //    240 ms monotonic latch keeps fast ±120 direct, and expiry (> 260 ms) returns cleanly to 100 px smooth wheel.
         function test_windowsPrecisionTouchpadExact96Px() {
             const s = scale()
             for (let i = 1; i <= 10; ++i) {
@@ -174,14 +207,29 @@ Item {
             fuzzyCompare(scroller.contentY, 96.0 * s, 0.05)
             compare(wheeledSpy.count, 10)
 
-            // Sticky 240 ms gesture latch: a fast touchpad frame hitting -120 stays on the 1:1 96 px path.
+            // Monotonic 240 ms gesture latch: a fast touchpad frame hitting -120 stays on the 1:1 96 px path.
             const beforeLatch = scroller.contentY
             wheelEvents.send(scroller, 0, 0, 0, -120)
-            verify(!wheelScroll.animating, "sticky latch must keep fast ±120 touchpad frame direct")
+            verify(!wheelScroll.animating, "monotonic latch must keep fast ±120 touchpad frame direct")
             fuzzyCompare(scroller.contentY - beforeLatch, 96.0 * s, 0.05)
+
+            // After highResLatch expires (> 260 ms), a discrete -120 tick returns cleanly to 100 px smooth wheel.
+            wait(280)
+            const beforeDiscrete = scroller.contentY
+            wheelEvents.send(scroller, 0, 0, 0, -120)
+            verify(wheelScroll.animating, "discrete -120 after latch expiry must use smooth wheel glide")
+            tryVerify(() => !wheelScroll.animating, 1000)
+            fuzzyCompare(scroller.contentY - beforeDiscrete, 100.0 * s, 0.5)
+
+            // Dual-axis vertical-dominant touchpad frame (angleX != 0, angleY = -120) outside latch stays direct 96 px.
+            const beforeDual = scroller.contentY
+            wheelEvents.send(scroller, 0, 0, -10, -120)
+            verify(!wheelScroll.animating, "dual-axis touchpad frame must stay direct 0 ms")
+            fuzzyCompare(scroller.contentY - beforeDual, 96.0 * s, 0.05)
         }
 
-        // 2. Discrete mouse wheel: 1 x -120 = 100.0 px (smooth normal, instant reducedMotion), 4 x -120 = 400.0 px.
+        // 2. Discrete mouse wheel: 1 x -120 = 100.0 px (smooth normal, instant reducedMotion),
+        //    4 x -120 = 400.0 px with ZERO animating flicker (exactly 2 animatingChanged emissions).
         function test_discreteMouseWheelSingleFourAndReducedMotion() {
             const s = scale()
 
@@ -191,30 +239,49 @@ Item {
             tryVerify(() => !wheelScroll.animating, 1000)
             fuzzyCompare(scroller.contentY, 100.0 * s, 0.5)
             compare(wheeledSpy.count, 1)
+            compare(animatingSpy.count, 2, "single notch emits animatingChanged twice (false->true, true->false)")
 
-            // Four queued notches: linear 400.0 px (no burst boost) with faster adaptive duration.
+            // Four rapid queued notches: linear 400.0 px with zero true->false->true flicker.
             scroller.contentY = 0
             wheelScroll.cancelAnimation()
+            animatingSpy.clear()
             for (let i = 0; i < 4; ++i)
                 wheelEvents.send(scroller, 0, 0, 0, -120)
             verify(wheelScroll.animating, "four queued notches must animate")
             tryVerify(() => !wheelScroll.animating, 1000)
             fuzzyCompare(scroller.contentY, 400.0 * s, 0.5)
+            compare(animatingSpy.count, 2, "four rapid discrete notches must emit animatingChanged exactly twice")
+
+            // Mid-flight queued notches must also keep animating strictly true with zero flicker.
+            scroller.contentY = 0
+            wheelScroll.cancelAnimation()
+            animatingSpy.clear()
+            wheelEvents.send(scroller, 0, 0, 0, -120)
+            tryVerify(() => scroller.contentY > 5 && wheelScroll.animating, 500)
+            for (let i = 0; i < 3; ++i)
+                wheelEvents.send(scroller, 0, 0, 0, -120)
+            verify(wheelScroll.animating, "mid-flight accumulation must keep animating true")
+            tryVerify(() => !wheelScroll.animating, 1000)
+            fuzzyCompare(scroller.contentY, 400.0 * s, 0.5)
+            compare(animatingSpy.count, 2, "mid-flight queued notches must emit animatingChanged exactly twice")
 
             // Reduced motion: instant 0 ms step of exact 100.0 px.
             scroller.contentY = 0
             wheelScroll.cancelAnimation()
+            animatingSpy.clear()
             Tokens.unseen = true
             verify(Tokens.reducedMotion, "Tokens.unseen must engage reducedMotion")
             wheelEvents.send(scroller, 0, 0, 0, -120)
             verify(!wheelScroll.animating, "reducedMotion must step instantly with no animation")
             fuzzyCompare(scroller.contentY, 100.0 * s, 0.05)
+            compare(animatingSpy.count, 0, "reducedMotion must not toggle animating")
         }
 
         // 3. Mid-glide direction reversal: 4 x -120 then +120 mid-glide reverses strictly upward by -100.0 px.
         function test_midGlideDirectionReversal() {
             const s = scale()
             scroller.contentY = 500
+            animatingSpy.clear()
             for (let i = 0; i < 4; ++i)
                 wheelEvents.send(scroller, 0, 0, 0, -120)
             verify(wheelScroll.animating, "downward glide should be running")
@@ -228,6 +295,7 @@ Item {
             tryVerify(() => !wheelScroll.animating, 1000)
             verify(scroller.contentY < midY, `expected upward movement from ${midY}, got ${scroller.contentY}`)
             fuzzyCompare(scroller.contentY - midY, -100.0 * s, 0.5)
+            compare(animatingSpy.count, 2, "mid-glide direction reversal must not flicker animating")
         }
 
         // 4. Native pixelDelta (Linux Wayland/libinput, macOS): -48 moves exact 48.0 px 1:1 with 0 ms lag.
@@ -344,21 +412,75 @@ Item {
             verify(!wheelScroll.animating, "hiding view must cancel glide immediately")
         }
 
-        // 8. ScrollView integration and unscrollable nested Flickable passthrough.
+        // 8. ScrollView integration, lossless pixelAligned touchpad accumulation, and unscrollable passthrough.
         function test_scrollViewAndUnscrollablePassthrough() {
             const s = scale()
             const svFlickable = scrollView.contentItem as Flickable
             verify(svFlickable !== null, "ScrollView must expose its internal Flickable")
             compare(svFlickable.boundsBehavior, Flickable.StopAtBounds)
+            verify(svFlickable.pixelAligned, "ScrollView internal Flickable must be pixelAligned")
 
             wheelEvents.send(scrollView, 0, 0, 0, -120)
             tryVerify(() => Math.abs(svFlickable.contentY - 100.0 * s) < 0.5, 1000)
+
+            // Fractional touchpad accumulation on pixelAligned ScrollView must be lossless:
+            // 40 x -3, 60 x -2, and 120 x -1 must all land at exact 96 px (±1 px).
+            svFlickable.contentY = 0
+            for (let i = 0; i < 40; ++i)
+                wheelEvents.send(scrollView, 0, 0, 0, -3)
+            fuzzyCompare(svFlickable.contentY, 96.0 * s, 1.0, "ScrollView 40 x -3 must land at 96 px")
+
+            svFlickable.contentY = 0
+            for (let i = 0; i < 60; ++i)
+                wheelEvents.send(scrollView, 0, 0, 0, -2)
+            fuzzyCompare(svFlickable.contentY, 96.0 * s, 1.0, "ScrollView 60 x -2 must land at 96 px")
+
+            svFlickable.contentY = 0
+            for (let i = 0; i < 120; ++i)
+                wheelEvents.send(scrollView, 0, 0, 0, -1)
+            fuzzyCompare(svFlickable.contentY, 96.0 * s, 1.0, "ScrollView 120 x -1 must land at 96 px")
+
+            // Sub-0.5 px per-frame steps (0.4 px * s) on pixelAligned Flickable must never stall at 0.
+            subpixelFlickable.contentY = 0
+            for (let i = 0; i < 120; ++i)
+                wheelEvents.send(subpixelFlickable, 0, 0, 0, -1)
+            fuzzyCompare(subpixelFlickable.contentY, 48.0 * s, 1.0, "sub-0.5 px pixelAligned steps must not stall")
+
+            // Hitting top clamp boundary clears accumulated debt so reversing starts cleanly from 0.
+            wheelEvents.send(subpixelFlickable, 0, 0, 0, 1200)
+            compare(subpixelFlickable.contentY, 0)
+            for (let i = 0; i < 120; ++i)
+                wheelEvents.send(subpixelFlickable, 0, 0, 0, -1)
+            fuzzyCompare(subpixelFlickable.contentY, 48.0 * s, 1.0, "post-clamp subpixel touchpad must land at 48 px")
 
             // Unscrollable child Flickable lets wheel pass through to outer scrollable Flickable.
             wheelEvents.send(innerUnscrollable, 0, 0, 0, -120)
             tryVerify(() => !outerWheel.animating && outerScroll.contentY > 0, 1000)
             fuzzyCompare(outerScroll.contentY, 100.0 * s, 0.5)
             compare(innerUnscrollable.contentY, 0)
+        }
+
+        // 9. Frame-0 discrete wheel immediately followed by cancelAnimation() + reset to originY must not drift.
+        function test_frame0CancelAtOriginLeavesViewClean() {
+            scroller.contentY = 0
+            wheelEvents.send(scroller, 0, 0, 0, -120)
+            verify(wheelScroll.animating, "frame-0 discrete wheel starts glide")
+            compare(scroller.contentY, 0, "at frame 0 contentY is still at originY")
+            // Immediately cancel and reset (like switching anime / resetting view while already at originY).
+            wheelScroll.cancelAnimation()
+            scroller.contentY = 0
+            verify(!wheelScroll.animating, "cancelAnimation stops frame-0 glide immediately")
+            wait(220)
+            compare(scroller.contentY, 0, "cancelled frame-0 glide must never move view after reset")
+            verify(!wheelScroll.animating)
+
+            // Frame-0 opposite direction reversal at originY stops downward glide cleanly without moving.
+            wheelEvents.send(scroller, 0, 0, 0, -120)
+            verify(wheelScroll.animating, "frame-0 downward wheel starts glide")
+            wheelEvents.send(scroller, 0, 0, 0, 120)
+            verify(!wheelScroll.animating, "frame-0 upward reversal at originY must cancel downward glide")
+            wait(220)
+            compare(scroller.contentY, 0, "reversed frame-0 glide at originY must remain at 0")
         }
     }
 }

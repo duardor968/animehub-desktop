@@ -56,7 +56,7 @@ ModalDialog {
             Accessible.name: "Versiones"
             Keys.onPressed: event => notes.turnPage(event)
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
-            WheelScroll {}
+            WheelScroll { id: listWheel }
 
             delegate: ItemDelegate {
                 id: version
@@ -104,6 +104,8 @@ ModalDialog {
 
             function within(y) { return Math.max(originY, Math.min(y, end)) }
             function restart() {
+                notesWheel.cancelAnimation()
+                listWheel.cancelAnimation()
                 glide.stop()
                 positionViewAtBeginning()
                 mark(0)
@@ -121,6 +123,7 @@ ModalDialog {
             }
             // One that is near slides in; one that is far is there.
             function open(index) {
+                notesWheel.cancelAnimation()
                 const item = near(index)
                 if (!item)
                     glide.stop()
@@ -131,12 +134,14 @@ ModalDialog {
                     positionViewAtIndex(index, ListView.Beginning)
             }
             function scrollBy(step) {
+                notesWheel.cancelAnimation()
                 asked = false
                 follow()
                 glide.from(contentY, (glide.running ? glide.goal : contentY) + step)
             }
             // To one end: where it is, is known once the version there has been made.
             function leaveFor(index) {
+                notesWheel.cancelAnimation()
                 glide.stop()
                 follow()
                 if (near(index))
@@ -203,6 +208,7 @@ ModalDialog {
                 onPressedChanged: if (pressed) glide.stop()
             }
             WheelScroll {
+                id: notesWheel
                 onWheeled: {
                     glide.stop()
                     notes.follow()

@@ -228,6 +228,7 @@ Item {
         }
 
         function reveal(index) {
+            wheelScroll.cancelAnimation()
             positionViewAtIndex(index, ListView.Contain)
             const row = itemAtIndex(index)
             if (row && row.y - contentY < pinnedTop + 8)
@@ -246,6 +247,7 @@ Item {
             const row = itemAt(width / 2, contentY + y) as PlaylistRow
             if (!row)
                 return
+            wheelScroll.cancelAnimation()
             settle.stop()
             gliding.stop()
             glide = 0
@@ -307,7 +309,7 @@ Item {
         Accessible.role: Accessible.List
         Accessible.name: "Lista de reproducción"
         ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
-        WheelScroll {}
+        WheelScroll { id: wheelScroll }
         // At its top it stays there when what is over the rows takes another height.
         property bool started: true
         onOriginYChanged: {

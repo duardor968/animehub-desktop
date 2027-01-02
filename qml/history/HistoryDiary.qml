@@ -22,7 +22,12 @@ Item {
     ListView {
         id: list
 
+        function toStart() {
+            wheelScroll.cancelAnimation()
+            positionViewAtBeginning()
+        }
         function reveal(row) {
+            wheelScroll.cancelAnimation()
             positionViewAtIndex(row, ListView.Contain)
             const item = itemAtIndex(row)
             if (item && item.y - contentY < root.dayHeight)
@@ -67,7 +72,10 @@ Item {
         reuseItems: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
-        WheelScroll { onWheeled: list.toEnd = false }
+        WheelScroll {
+            id: wheelScroll
+            onWheeled: list.toEnd = false
+        }
         activeFocusOnTab: true
         highlightFollowsCurrentItem: false
         Accessible.role: Accessible.List
@@ -192,7 +200,7 @@ Item {
         function onRowsAboutToBeInserted(parent, first) { atTop = first === 0 && list.atYBeginning }
         function onRowsInserted() {
             if (atTop)
-                Qt.callLater(list.positionViewAtBeginning)
+                Qt.callLater(list.toStart)
         }
         function onWholeRead() {
             if (list.toEnd)

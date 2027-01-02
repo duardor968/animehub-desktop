@@ -66,8 +66,10 @@ Item {
         const nextIndex = selectedGroup ? model.indexOfGroup(selectedGroup) : model.rowFor(selectedSlug)
         hold(nextIndex)
         selectedRow = nextIndex
-        if (reveal && nextIndex >= 0)
+        if (reveal && nextIndex >= 0) {
+            wheelScroll.cancelAnimation()
             list.positionViewAtIndex(nextIndex, ListView.Contain)
+        }
     }
     // Let go of first: the one the list has in hand keeps the place it had before the rows around it
     // changed, over another, until the list moves.
@@ -96,6 +98,7 @@ Item {
         function onModelReset() {
             const targetY = root.savedContentY
             Qt.callLater(() => {
+                wheelScroll.cancelAnimation()
                 const maxY = Math.max(0, list.contentHeight - list.height)
                 list.contentY = Math.max(0, Math.min(targetY, maxY))
             })
@@ -350,7 +353,7 @@ Item {
             highlightFollowsCurrentItem: false
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
-            WheelScroll {}
+            WheelScroll { id: wheelScroll }
             Accessible.name: "Biblioteca"
             Component.onCompleted: root.syncCurrent(false)
 
@@ -396,8 +399,10 @@ Item {
             onCurrentIndexChanged: {
                 if (root.syncing || root.mutatingModel)
                     return
-                if (currentIndex >= 0)
+                if (currentIndex >= 0) {
+                    wheelScroll.cancelAnimation()
                     positionViewAtIndex(currentIndex, ListView.Contain)
+                }
                 if (!activeFocus || !InputModality.keyboard || currentIndex < 0)
                     return
                 const group = root.model.groupAt(currentIndex)
@@ -570,6 +575,7 @@ Item {
             const index = root.model.indexOf(slug)
             if (index < 0)
                 return false
+            wheelScroll.cancelAnimation()
             list.positionViewAtIndex(index, ListView.Contain)
             const row = list.itemAtIndex(index)
             openFor({ slug: slug, title: row?.title ?? slug, posterUrl: row?.posterUrl ?? "", episode: -1 }, row ?? list)

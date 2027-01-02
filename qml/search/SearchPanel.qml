@@ -132,8 +132,10 @@ ModalDialog {
         function onRowsChanged(anew) {
             changing = false
             list.currentIndex = root.search.current
-            if (anew || atTop)
+            if (anew || atTop) {
+                wheelScroll.cancelAnimation()
                 list.positionViewAtBeginning()
+            }
         }
     }
     Connections {
@@ -164,6 +166,7 @@ ModalDialog {
 
     // The rows it opens with are made beforehand, here and each time it closes.
     function ready() {
+        wheelScroll.cancelAnimation()
         field.text = ""
         root.search.open()
         list.forceLayout()
@@ -274,6 +277,7 @@ ModalDialog {
             id: list
 
             function show(row) {
+                wheelScroll.cancelAnimation()
                 currentIndex = row
                 if (row <= 0) // with its section's name
                     positionViewAtBeginning()

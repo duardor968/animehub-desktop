@@ -52,9 +52,13 @@ Item {
     // How many pages of cards are kept ready on each side, with their pictures: none until the row
     // has settled, then the next one, and more once it moves, so that what was seen is still there.
     property int ahead: 0
-    // Which way the wheel took it, and sticky latch so fast Precision Touchpad frames hitting ±120 stay continuous.
+    // Which way the wheel took it, and monotonic latch so fast Precision Touchpad frames hitting ±120 stay continuous.
     property bool forwards: true
-    property double highResUntilMs: 0
+    Timer {
+        id: highResLatch
+        interval: 240
+        repeat: false
+    }
     // How wide what goes beside the title can be with the title whole.
     readonly property real actionsRoom: width - titleLabel.Layout.maximumWidth
                                         - (countLabel.visible ? countLabel.implicitWidth + heading.spacing : 0)
@@ -88,13 +92,12 @@ Item {
     function turn(angle, pixels, dualAxis = false) {
         if ((angle === 0 && pixels === 0) || stride <= 0) // the fingers up, or not laid out yet
             return
-        const now = Date.now()
-        const highRes = pixels !== 0 || (Math.abs(angle) % 120 !== 0) || dualAxis || (now <= highResUntilMs)
+        const highRes = pixels !== 0 || (Math.abs(angle) % 120 !== 0) || dualAxis || highResLatch.running
         if (!highRes) {
             show(first - angle / 120, true)
             return
         }
-        highResUntilMs = now + 240
+        highResLatch.restart()
         const by = -(pixels || angle * 100 / 120) / stride
         ahead = 3
         forwards = by > 0
@@ -103,7 +106,7 @@ Item {
     }
     // Let go between two cards: on to the next one, as far as the speed it has takes it.
     function letGo() {
-        highResUntilMs = 0
+        highResLatch.stop()
         if (glide.goal !== first)
             show(Math.round(glide.goal + glide.speed * 150 + (forwards ? 0.3 : -0.3)), true)
     }
