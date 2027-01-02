@@ -364,6 +364,7 @@ private:
         bool busy = false;
         bool notifyIfOffline = false;
         int failures = 0;
+        int protocolFailures = 0;
         QDateTime nextAttemptAt;
     };
     friend size_t qHash(const PendingJdKey& key, size_t seed) noexcept {
@@ -413,6 +414,7 @@ private:
     void unreachedJd(qint64 id, myjd::Failure failure);
     // The task's JDownloader folder goes if nothing is in it.
     void dropStaging(qint64 id);
+    void dropStagingIfUnused(const QString& destination);
     void pollJd(qint64 id);
     void collectJd(qint64 id);
     void jdRequest(qint64 id, const QString& path, const QJsonArray& params,
@@ -424,13 +426,17 @@ private:
     [[nodiscard]] static PendingJdKey keyOf(const PendingJdCancel& item);
     [[nodiscard]] static PendingJdTarget targetOf(const PendingJdCancel& item);
     [[nodiscard]] static PendingJdTarget targetOf(const Task& task);
+    [[nodiscard]] static bool isValidPendingJdTarget(const PendingJdCancel& item);
+    [[nodiscard]] static bool isExpiredPendingJdCancel(const PendingJdCancel& item,
+                                                       const QDateTime& now);
     [[nodiscard]] PendingJdCancel pendingCancelFrom(const Task& task, const QDateTime& now) const;
+    [[nodiscard]] bool stagingInUse(const QString& destination) const;
     void deferTargetJdCancels(const PendingJdTarget& target);
     void drainPendingJdCancels();
     void startPendingJdCancel(const PendingJdKey& key);
     void removePendingJdLinks(const PendingJdKey& key, bool collector);
     void finishPendingJdCancel(const PendingJdKey& key);
-    void failPendingJdCancel(const PendingJdKey& key, bool offline);
+    void failPendingJdCancel(const PendingJdKey& key, myjd::Failure failure);
     void schedulePendingJdCancels();
     void retryPendingJdCancelsFor(const PendingJdTarget& target);
     void finishTransfer(qint64 id);

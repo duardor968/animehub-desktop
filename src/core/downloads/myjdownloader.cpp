@@ -10,6 +10,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QTimer>
 
 #include <cstring>
 
@@ -63,6 +64,15 @@ platform::AesBlock block(const QByteArray& bytes) {
     std::memcpy(out.data(), bytes.constData(),
                 std::min<std::size_t>(16, static_cast<std::size_t>(bytes.size())));
     return out;
+}
+
+template <class T> void deferError(QObject* context, Client::Callback<T> done, Failure failure) {
+    auto invoke = [done = std::move(done), failure] { done(std::unexpected(failure)); };
+    if (context) {
+        QTimer::singleShot(0, context, std::move(invoke));
+    } else {
+        QTimer::singleShot(0, std::move(invoke));
+    }
 }
 
 } // namespace
@@ -219,7 +229,7 @@ void Client::reconnect(QObject* context, std::function<void(bool)> done) {
 
 void Client::devices(QObject* context, Callback<QList<Device>> done) {
     if (!isConnected()) {
-        done(std::unexpected(Failure::WrongCredentials));
+        deferError(context, std::move(done), Failure::WrongCredentials);
         return;
     }
     requestDevices(context, std::move(done), false);
@@ -313,7 +323,7 @@ void Client::callDevice(const QString& device_id, const QString& path, const QJs
 void Client::request(const QString& device_id, const QString& path, const QJsonArray& params,
                      QObject* context, Callback<QJsonValue> done) {
     if (!isConnected() || device_id.isEmpty()) {
-        done(std::unexpected(Failure::WrongCredentials));
+        deferError(context, std::move(done), Failure::WrongCredentials);
         return;
     }
     callDevice(device_id, path, params, context, [done = std::move(done)](const auto& answer) {

@@ -15,6 +15,22 @@ JDownloaderView::JDownloaderView(AppSettings& settings, downloads::myjd::Client&
                                  QString credential_target, System system, QObject* parent)
     : QObject(parent), settings_(settings), remote_(remote),
       credential_target_(std::move(credential_target)), system_(std::move(system)) {
+    if (!system_.storeCredential) {
+        system_.storeCredential = [](const QString& target,
+                                     const platform::Credential& credential) {
+            return platform::storeCredential(target, credential);
+        };
+    }
+    if (!system_.readCredential) {
+        system_.readCredential = [](const QString& target) {
+            return platform::readCredential(target);
+        };
+    }
+    if (!system_.removeCredential) {
+        system_.removeCredential = [](const QString& target) {
+            platform::removeCredential(target);
+        };
+    }
     // Local API tests hit 127.0.0.1 and must bypass system or manual proxies.
     local_network_.setProxy(QNetworkProxy::NoProxy);
     connect(&settings_, &AppSettings::jdownloaderChanged, this, &JDownloaderView::changed);
@@ -64,7 +80,7 @@ void JDownloaderView::fail(Failure failure) {
 }
 
 void JDownloaderView::start() {
-    const auto saved = platform::readCredential(credential_target_);
+    const auto saved = system_.readCredential(credential_target_);
     if (!saved) {
         return;
     }
@@ -116,8 +132,8 @@ void JDownloaderView::connectAccount(const QString& email, const QString& passwo
             return;
         }
         // Only the derived keys are kept, by the system's store; the password is forgotten here.
-        platform::storeCredential(credential_target_,
-                                  {.user = secrets.email, .secret = secrets.serialize()});
+        system_.storeCredential(credential_target_,
+                                {.user = secrets.email, .secret = secrets.serialize()});
         account_ = secrets.email;
         refreshDevices();
     });
@@ -125,7 +141,7 @@ void JDownloaderView::connectAccount(const QString& email, const QString& passwo
 
 void JDownloaderView::disconnectAccount() {
     remote_.disconnectAccount();
-    platform::removeCredential(credential_target_);
+    system_.removeCredential(credential_target_);
     account_.clear();
     devices_.clear();
     problem_.clear();
@@ -178,8 +194,8 @@ void JDownloaderView::testAccount(const QString& email, const QString& password)
             return;
         }
         // As Ajustes keeps it: only the derived keys, by the system's store.
-        platform::storeCredential(credential_target_,
-                                  {.user = secrets.email, .secret = secrets.serialize()});
+        system_.storeCredential(credential_target_,
+                                {.user = secrets.email, .secret = secrets.serialize()});
         account_ = secrets.email;
         checkDevices();
     });
@@ -247,6 +263,9 @@ void JDownloaderView::refreshDevices() {
                        ? QStringLiteral("Tu cuenta no tiene ningún JDownloader conectado.")
                        : QString();
         emit changed();
+        if (!result->isEmpty()) {
+            emit remoteConnected();
+        }
     });
 }
 

@@ -6,8 +6,23 @@
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QNetworkReply>
+#include <QTimer>
 
 namespace animehub::downloads::jd {
+namespace {
+
+void deferFailure(QObject* context, myjd::Client::Callback<QJsonValue> done,
+                  myjd::Failure failure) {
+    auto invoke = [done = std::move(done), failure] { done(std::unexpected(failure)); };
+    if (context) {
+        QTimer::singleShot(0, context, std::move(invoke));
+    } else {
+        QTimer::singleShot(0, std::move(invoke));
+    }
+}
+
+} // namespace
+
 bool isLocalEndpoint(const QUrl& endpoint) {
     return endpoint.isValid() && endpoint.scheme() == u"http" &&
            QHostAddress(endpoint.host()).isLoopback() && endpoint.userInfo().isEmpty() &&
@@ -28,7 +43,7 @@ void request(QNetworkAccessManager& network, myjd::Client* cloud, DownloadEngine
              const QJsonArray& params, QObject* context, myjd::Client::Callback<QJsonValue> done) {
     if (engine == DownloadEngine::JDownloaderCloud) {
         if (!cloud) {
-            done(std::unexpected(myjd::Failure::WrongCredentials));
+            deferFailure(context, std::move(done), myjd::Failure::WrongCredentials);
             return;
         }
         cloud->request(device, path, params, context, std::move(done));
@@ -36,7 +51,7 @@ void request(QNetworkAccessManager& network, myjd::Client* cloud, DownloadEngine
     }
     QUrl endpoint(endpoint_text);
     if (engine != DownloadEngine::JDownloaderLocal || !isLocalEndpoint(endpoint)) {
-        done(std::unexpected(myjd::Failure::Protocol));
+        deferFailure(context, std::move(done), myjd::Failure::Protocol);
         return;
     }
     QByteArray query;
@@ -60,8 +75,20 @@ void request(QNetworkAccessManager& network, myjd::Client* cloud, DownloadEngine
             done(std::unexpected(myjd::Failure::DeviceOffline));
             return;
         }
-        if (reply->error() != QNetworkReply::NoError ||
-            reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status == 0) {
+            done(std::unexpected(myjd::Failure::Network));
+            return;
+        }
+        if (status == 429 || status == 503) {
+            done(std::unexpected(myjd::Failure::Busy));
+            return;
+        }
+        if (status != 200) {
+            done(std::unexpected(myjd::Failure::Protocol));
+            return;
+        }
+        if (reply->error() != QNetworkReply::NoError) {
             done(std::unexpected(myjd::Failure::Network));
             return;
         }

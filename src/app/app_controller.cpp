@@ -551,6 +551,8 @@ AppController::AppController(AppPaths paths, QObject* parent)
             &DownloadsView::retryWithJdownloader);
     connect(jdownloader_view_.get(), &JDownloaderView::connectionReady, downloads_.get(),
             &downloads::DownloadManager::retryPendingJdCancels);
+    connect(jdownloader_view_.get(), &JDownloaderView::remoteConnected, downloads_.get(),
+            &downloads::DownloadManager::retryPendingJdCancels);
     for (const auto signal :
          {&AppSettings::jdownloaderChanged, &AppSettings::jdownloaderDeviceChanged}) {
         connect(settings_.get(), signal, downloads_.get(),

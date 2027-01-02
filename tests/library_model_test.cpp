@@ -3758,9 +3758,9 @@ private slots:
             server.route("GET", "/linkgrabberv2/addLinks", [&](const auto&) {
                 const qint64 job = next_job++;
                 job_links.insert(job, job + 11);
-                return HttpTestServer::Response{
-                    .body = QByteArrayLiteral("{\"data\":{\"id\":") + QByteArray::number(job) +
-                            QByteArrayLiteral("}}")};
+                return HttpTestServer::Response{.body = QByteArrayLiteral("{\"data\":{\"id\":") +
+                                                        QByteArray::number(job) +
+                                                        QByteArrayLiteral("}}")};
             });
             server.route("GET", "/linkgrabberv2/queryLinkCrawlerJobs", [&](const auto& r) {
                 const auto q = QUrl::fromPercentEncoding(r.query);
@@ -3781,11 +3781,11 @@ private slots:
                 for (auto it = job_links.cbegin(); it != job_links.cend(); ++it) {
                     if (q.contains(QString::number(it.key())) && !job_moved.value(it.key()) &&
                         !removed_links.contains(it.value())) {
-                        arr.append(QJsonObject{{QStringLiteral("uuid"), it.value()},
-                                               {QStringLiteral("name"), QStringLiteral("ep.mp4")},
-                                               {QStringLiteral("availability"),
-                                                QStringLiteral("ONLINE")},
-                                               {QStringLiteral("bytesTotal"), 8}});
+                        arr.append(
+                            QJsonObject{{QStringLiteral("uuid"), it.value()},
+                                        {QStringLiteral("name"), QStringLiteral("ep.mp4")},
+                                        {QStringLiteral("availability"), QStringLiteral("ONLINE")},
+                                        {QStringLiteral("bytesTotal"), 8}});
                     }
                 }
                 return HttpTestServer::Response{
@@ -3825,7 +3825,8 @@ private slots:
                 aborted_jobs.insert(QUrl::fromPercentEncoding(r.query).toLongLong());
                 return HttpTestServer::Response{.body = "{\"data\":true}"};
             });
-            for (const auto& prefix : {QByteArray("/linkgrabberv2/"), QByteArray("/downloadsV2/")}) {
+            for (const auto& prefix :
+                 {QByteArray("/linkgrabberv2/"), QByteArray("/downloadsV2/")}) {
                 server.route("GET", prefix + "removeLinks", [&](const auto& r) {
                     const auto q = QUrl::fromPercentEncoding(r.query);
                     for (const auto uuid : job_links.values()) {
@@ -3926,6 +3927,69 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(staging1) && !QFileInfo::exists(staging2),
                                  testing::kDownloadTestTimeout);
         QCOMPARE(deferred.size(), 1); // never re-notified on reconnect
+    }
+
+    // B2: Removing a library anime with disconnected JDownloaderCloud tasks must emit
+    // jdCancelDeferred AFTER "Eliminado de la biblioteca" so the reconnect toast is never
+    // overwritten on the same tick.
+    void removingWorkWithDisconnectedCloudJdEmitsReconnectNoticeAfterRemovedMessage() {
+        using downloads::DownloadEngine;
+        using downloads::TaskOrigin;
+        using downloads::TaskState;
+        testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto stop = qScopeGuard([&f] { f.cleanup(); });
+
+        testing::FakeMyJdServer cloud_server;
+        cloud_server.install(*f.server);
+        downloads::myjd::Client cloud(*f.network, nullptr,
+                                      f.server->url(QString()).adjusted(QUrl::StripTrailingSlash));
+        bool connected = false;
+        cloud.connectAccount(cloud_server.secrets, this,
+                             [&](const auto& r) { connected = r.has_value(); });
+        QTRY_VERIFY_WITH_TIMEOUT(connected, testing::kDownloadTestTimeout);
+
+        const auto slug = testing::kFrieren;
+        QVERIFY(f.library->setInLibrary(slug, true));
+        QVERIFY(f.library->syncEpisodes(
+            slug,
+            {{.id = QStringLiteral("1"), .number = 1}, {.id = QStringLiteral("2"), .number = 2}},
+            false));
+        f.downloadEngine = DownloadEngine::JDownloaderCloud;
+        f.jdDevice = cloud_server.deviceId;
+        f.myJDownloader = &cloud;
+        f.jdPollInterval = std::chrono::seconds(5);
+        f.resolveTo(
+            testing::resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1")}}),
+            slug);
+        f.makeManager();
+
+        const auto id1 = *f.manager->enqueue(slug, 1, testing::titleOf(slug), TaskOrigin::Manual);
+        const auto id2 = *f.manager->enqueue(slug, 2, testing::titleOf(slug), TaskOrigin::Manual);
+        QTRY_VERIFY_WITH_TIMEOUT(f.taskOf(id1)->enginePhase == u"transferring" &&
+                                     f.taskOf(id2)->enginePhase == u"transferring",
+                                 testing::kDownloadTestTimeout);
+
+        cloud.disconnectAccount();
+        QVERIFY(!cloud.isConnected());
+
+        library::LibraryService service(*f.library, *f.api);
+        LibraryModel model(service, *f.manager, *f.api);
+        QStringList events;
+        QObject::connect(&model, &LibraryModel::message, this, [&](const QString& text, bool) {
+            events.append(QStringLiteral("library:") + text);
+        });
+        QObject::connect(f.manager.get(), &downloads::DownloadManager::jdCancelDeferred, this,
+                         [&] { events.append(QStringLiteral("jd-deferred")); });
+
+        QVERIFY(model.removePersonal({slug}));
+        QTRY_VERIFY_WITH_TIMEOUT(events.contains(QStringLiteral("jd-deferred")),
+                                 testing::kDownloadTestTimeout);
+        QCOMPARE(events, (QStringList{QStringLiteral("library:Eliminado de la biblioteca"),
+                                      QStringLiteral("jd-deferred")}));
+        QCOMPARE(f.manager->pendingJdCancelCount(), 2);
+        QCOMPARE(f.taskOf(id1)->state, TaskState::Cancelled);
+        QCOMPARE(f.taskOf(id2)->state, TaskState::Cancelled);
     }
 };
 

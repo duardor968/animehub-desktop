@@ -264,7 +264,6 @@ CREATE TABLE jd_pending_cancel (
     engine_endpoint    TEXT NOT NULL DEFAULT '',
     engine_device      TEXT NOT NULL DEFAULT '',
     engine_job_id      INTEGER NOT NULL,
-    engine_link_ids    TEXT NOT NULL DEFAULT '[]',
     engine_destination TEXT NOT NULL DEFAULT '',
     created_at         INTEGER NOT NULL,
     UNIQUE(engine, engine_endpoint, engine_device, engine_job_id)

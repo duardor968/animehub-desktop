@@ -72,24 +72,6 @@ DownloadEngine engineFromKey(QStringView key) {
                                 : DownloadEngine::Native;
 }
 
-QString encodeLinkIds(const QList<qint64>& ids) {
-    QJsonArray links;
-    for (const auto id : ids) {
-        links.append(id);
-    }
-    return QString::fromUtf8(QJsonDocument(links).toJson(QJsonDocument::Compact));
-}
-
-QList<qint64> decodeLinkIds(const QByteArray& json) {
-    QList<qint64> ids;
-    for (const auto& id : QJsonDocument::fromJson(json).array()) {
-        if (id.toInteger() > 0) {
-            ids.append(id.toInteger());
-        }
-    }
-    return ids;
-}
-
 // What `paused_with_all` says of a paused task: on its own, with the whole queue, or held.
 enum PausedAs { kAlone = 0, kWithAll = 1, kHeld = 2 };
 
@@ -504,22 +486,21 @@ Stored<void> DownloadRepository::writeRows(const QueueWrite& changes) {
         !settled) {
         return settled;
     }
-    if (auto queued_jd = each(
-            QStringLiteral("INSERT OR IGNORE INTO jd_pending_cancel "
-                           "(engine, engine_endpoint, engine_device, engine_job_id, "
-                           "engine_link_ids, engine_destination, created_at) "
-                           "VALUES (?, ?, ?, ?, ?, ?, ?)"),
-            changes.addPendingJdCancels,
-            [](const PendingJdCancel& item) {
-                return QVariantList{engineKey(item.engine),
-                                    textOrEmpty(item.engineEndpoint),
-                                    textOrEmpty(item.engineDevice),
-                                    item.engineJobId,
-                                    encodeLinkIds(item.engineLinkIds),
-                                    textOrEmpty(item.engineDestination),
-                                    item.createdAt.isValid() ? item.createdAt.toMSecsSinceEpoch()
-                                                             : nowMs()};
-            });
+    if (auto queued_jd =
+            each(QStringLiteral("INSERT OR IGNORE INTO jd_pending_cancel "
+                                "(engine, engine_endpoint, engine_device, engine_job_id, "
+                                "engine_destination, created_at) "
+                                "VALUES (?, ?, ?, ?, ?, ?)"),
+                 changes.addPendingJdCancels,
+                 [](const PendingJdCancel& item) {
+                     return QVariantList{
+                         engineKey(item.engine),
+                         textOrEmpty(item.engineEndpoint),
+                         textOrEmpty(item.engineDevice),
+                         item.engineJobId,
+                         textOrEmpty(item.engineDestination),
+                         item.createdAt.isValid() ? item.createdAt.toMSecsSinceEpoch() : nowMs()};
+                 });
         !queued_jd) {
         return queued_jd;
     }
@@ -580,8 +561,7 @@ Stored<QList<AbandonedPartials>> DownloadRepository::abandoned() const {
 Stored<QList<PendingJdCancel>> DownloadRepository::pendingJdCancels() const {
     auto rows = database_.run(
         QStringLiteral("SELECT engine, engine_endpoint, engine_device, engine_job_id, "
-                       "engine_link_ids, engine_destination, created_at FROM jd_pending_cancel "
-                       "ORDER BY id"));
+                       "engine_destination, created_at FROM jd_pending_cancel ORDER BY id"));
     if (!rows) {
         return std::unexpected(rows.error());
     }
@@ -591,9 +571,8 @@ Stored<QList<PendingJdCancel>> DownloadRepository::pendingJdCancels() const {
                         .engineEndpoint = rows->value(1).toString(),
                         .engineDevice = rows->value(2).toString(),
                         .engineJobId = rows->value(3).toLongLong(),
-                        .engineLinkIds = decodeLinkIds(rows->value(4).toByteArray()),
-                        .engineDestination = rows->value(5).toString(),
-                        .createdAt = timeAt(rows->value(6))});
+                        .engineDestination = rows->value(4).toString(),
+                        .createdAt = timeAt(rows->value(5))});
     }
     return pending;
 }

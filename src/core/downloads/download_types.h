@@ -142,7 +142,6 @@ struct PendingJdCancel {
     QString engineEndpoint;
     QString engineDevice;
     qint64 engineJobId = 0;
-    QList<qint64> engineLinkIds;
     QString engineDestination;
     QDateTime createdAt;
 

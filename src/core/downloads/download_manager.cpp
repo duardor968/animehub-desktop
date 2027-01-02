@@ -264,15 +264,24 @@ void DownloadManager::start(bool transfers) {
     transfers_enabled_ = transfers;
     Plan plan;
     QList<PendingJdCancel> migrated_jd_cancels;
+    QStringList legacy_staging_to_drop;
+    const auto startup_now = currentUtcTime();
     if (auto all = services_.repository.all()) {
-        const auto now = currentUtcTime();
+        const auto& now = startup_now;
         for (auto task : *all) {
             bool changed = false;
             // Migrate legacy tasks left stuck in Failed + Cancelación pendiente before silent
             // offline JD cancellation existed: remove them visibly and drain silently on reconnect.
             if (transfers_enabled_ && task.state == TaskState::Failed && task.beingCancelled() &&
-                task.engineJobId > 0 && task.again == Again::No) {
-                migrated_jd_cancels.append(pendingCancelFrom(task, now));
+                task.again == Again::No) {
+                if (task.engineJobId > 0) {
+                    const auto pending = pendingCancelFrom(task, now);
+                    if (isValidPendingJdTarget(pending)) {
+                        migrated_jd_cancels.append(pending);
+                    }
+                } else if (!task.engineDestination.isEmpty()) {
+                    legacy_staging_to_drop.append(task.engineDestination);
+                }
                 task.engineSubmission.clear();
                 task.engineJobId = 0;
                 task.engineLinkIds.clear();
@@ -335,8 +344,25 @@ void DownloadManager::start(bool transfers) {
                 std::ranges::sort(episodes, {}, &Task::number);
             }
         });
-        if (!migrated_jd_cancels.isEmpty()) {
-            keep({.changed = plan.tasks.values(), .addPendingJdCancels = migrated_jd_cancels});
+        QList<PendingJdCancel> expired_or_invalid_jd_cancels;
+        if (auto pending = services_.repository.pendingJdCancels()) {
+            for (const auto& item : *pending) {
+                if (!isValidPendingJdTarget(item) || isExpiredPendingJdCancel(item, startup_now)) {
+                    qWarning("download queue: dropping invalid or expired pending JDownloader "
+                             "cancel for job %lld on startup",
+                             static_cast<long long>(item.engineJobId));
+                    expired_or_invalid_jd_cancels.append(item);
+                    continue;
+                }
+                pending_jd_cancels_.insert(keyOf(item), PendingJdLive{.item = item});
+            }
+        } else {
+            qWarning("download queue: %s", qPrintable(pending.error().message));
+        }
+        if (!migrated_jd_cancels.isEmpty() || !expired_or_invalid_jd_cancels.isEmpty()) {
+            keep({.changed = plan.tasks.values(),
+                  .addPendingJdCancels = migrated_jd_cancels,
+                  .removePendingJdCancels = expired_or_invalid_jd_cancels});
             for (const auto& task : std::as_const(plan.tasks)) {
                 tasks_[task.id] = task;
                 syncEpisodeIndex(task);
@@ -345,18 +371,14 @@ void DownloadManager::start(bool transfers) {
         } else {
             storeAll(plan.tasks.values(), false);
         }
-        if (auto pending = services_.repository.pendingJdCancels()) {
-            for (const auto& item : *pending) {
-                pending_jd_cancels_.insert(keyOf(item), PendingJdLive{.item = item});
-            }
-        } else {
-            qWarning("download queue: %s", qPrintable(pending.error().message));
-        }
         for (const auto& item : std::as_const(migrated_jd_cancels)) {
             const auto key = keyOf(item);
             if (!pending_jd_cancels_.contains(key)) {
                 pending_jd_cancels_.insert(key, PendingJdLive{.item = item});
             }
+        }
+        for (const auto& destination : std::as_const(legacy_staging_to_drop)) {
+            dropStagingIfUnused(destination);
         }
         disks_.start(settings_().directory);
     }
@@ -3651,6 +3673,9 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget, const Q
             forgotten_.remove(id);
             break;
         case CancelKind::JdAbort:
+            if (!tasks_.contains(id) || !tasks_.value(id).beingCancelled()) {
+                break;
+            }
             live_[id].jdBusy = true;
             jdRequest(id, QStringLiteral("/linkgrabberv2/abort"), {item.task.engineJobId},
                       [this, id](const auto&) { cancelJd(id); });
@@ -3685,7 +3710,9 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget, const Q
     // Out of the list, they may come back (putBack()): their files wait for it.
     discardPartials(changes.abandoned, services_.undoTime);
     for (const auto& task : std::as_const(changes.changed)) {
-        emit taskChanged(task.id);
+        if (tasks_.contains(task.id)) {
+            emit taskChanged(task.id);
+        }
     }
     dropRows(changes.removed);
     syncForcedActiveCount();
@@ -3778,6 +3805,13 @@ int DownloadManager::putBack(const QList<Task>& tasks) {
                 task.bytesDone = 0;
                 task.sourceId.clear();
             }
+            if (task.engine != DownloadEngine::Native) {
+                // Never reuse a staging folder that an older JDownloader job or pending cancel
+                // may still write to or delete on reconnect.
+                task.engineDestination = QFileInfo(task.targetPath).absolutePath() +
+                                         QStringLiteral("/.jd-") +
+                                         QUuid::createUuid().toString(QUuid::Id128);
+            }
             task.engineSubmission.clear();
             task.engineJobId = 0;
             task.engineLinkIds.clear();
@@ -3805,7 +3839,9 @@ int DownloadManager::putBack(const QList<Task>& tasks) {
         syncEpisodeIndex(task);
     }
     for (const auto& task : std::as_const(changes.changed)) {
-        emit taskChanged(task.id);
+        if (tasks_.contains(task.id)) {
+            emit taskChanged(task.id);
+        }
     }
     for (const auto& task : std::as_const(changes.restored)) {
         emit taskAdded(task.id);

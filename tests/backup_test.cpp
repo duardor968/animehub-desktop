@@ -655,8 +655,8 @@ private slots:
                                      u"('SECRETREQUEST', 1, 'SUB', 'obra-1', 1)"_s));
             QVERIFY((*database)->run(
                 u"INSERT INTO jd_pending_cancel (engine, engine_endpoint, engine_device, "
-                u"engine_job_id, engine_link_ids, engine_destination, created_at) VALUES "
-                u"('jd_local', 'http://127.0.0.1:3128', 'SECRETJDDEV', 77, '[88]', "
+                u"engine_job_id, engine_destination, created_at) VALUES "
+                u"('jd_local', 'http://127.0.0.1:3128', 'SECRETJDDEV', 77, "
                 u"'D:/SECRETSTAGE/.jd-1', 1)"_s));
         }
         {
@@ -845,8 +845,8 @@ private slots:
         run(u"DELETE FROM download WHERE id = 57"_s);
         run(u"INSERT INTO download_request_receipt VALUES ('req', 4, 'SUB', 'actual-2', 41)"_s);
         run(u"INSERT INTO jd_pending_cancel (engine, engine_endpoint, engine_device, "
-            u"engine_job_id, engine_link_ids, engine_destination, created_at) VALUES "
-            u"('jd_local', 'http://127.0.0.1:3128', '', 91, '[92]', 'D:/x/.jd-91', 1)"_s);
+            u"engine_job_id, engine_destination, created_at) VALUES "
+            u"('jd_local', 'http://127.0.0.1:3128', '', 91, 'D:/x/.jd-91', 1)"_s);
         const auto before = createCopy(data_, path(u"before.ahbackup"_s), BackupKind::Manual);
         QVERIFY(before);
 

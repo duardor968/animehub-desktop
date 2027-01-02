@@ -20,9 +20,30 @@ using namespace std::chrono_literals;
 // one that was updating itself restarts meanwhile, and a start while it runs does nothing, as it
 // allows one instance.
 constexpr int kJdLaunches = 3;
+// Consecutive protocol errors from an online JDownloader before giving up on a silent cancel.
+constexpr int kMaxPendingJdProtocolFailures = 3;
+// Abandoned pending cancels for uninstalled/permanent-offline JDownloader targets expire after
+// 30 days instead of polling indefinitely across months.
+constexpr std::chrono::days kPendingJdCancelTtl{30};
 
 bool isJdOfflineFailure(myjd::Failure failure) {
-    return failure != myjd::Failure::Protocol;
+    switch (failure) {
+    case myjd::Failure::DeviceOffline:
+    case myjd::Failure::WrongCredentials:
+    case myjd::Failure::EmailNotConfirmed:
+    case myjd::Failure::Network:
+        return true;
+    case myjd::Failure::Busy:
+    case myjd::Failure::Protocol:
+        return false;
+    }
+    return false;
+}
+
+qint64 pendingJdBackoffMs(std::chrono::milliseconds poll_interval, int failures) {
+    const qint64 base = std::max<qint64>(1, poll_interval.count());
+    const qint64 mult = 1LL << std::clamp(failures - 1, 0, 6);
+    return std::min(base * mult, base * 60);
 }
 
 // The folder JDownloader downloaded into goes once its videos have left it, but only if nothing
@@ -72,9 +93,12 @@ void DownloadManager::jdRequest(qint64 id, const QString& path, const QJsonArray
         fail(id, TaskIssue::Engine, u"No se pudo identificar esta descarga en JDownloader."_s);
         return;
     }
+    const auto task_it = tasks_.constFind(id);
+    if (task_it == tasks_.cend())
+        return;
     const auto generation = live_[id].generation;
     jd::request(
-        jd_network_, services_.myJDownloader, tasks_[id], path, params, this,
+        jd_network_, services_.myJDownloader, *task_it, path, params, this,
         [this, id, generation, path, params, done](const auto& result) {
             if (stopping_ || !tasks_.contains(id) || !live_.contains(id) ||
                 live_[id].generation != generation ||
@@ -100,7 +124,8 @@ void DownloadManager::jdRequest(qint64 id, const QString& path, const QJsonArray
                     return;
                 }
                 // A closed local JDownloader is started, in the tray, for the hand-over.
-                if (tasks_[id].engineJobId <= 0 && failure == myjd::Failure::DeviceOffline &&
+                if (tasks_[id].engineJobId <= 0 && !tasks_[id].beingCancelled() &&
+                    failure == myjd::Failure::DeviceOffline &&
                     tasks_[id].engine == DownloadEngine::JDownloaderLocal &&
                     services_.launchJDownloader && live_[id].jdLaunches == 0) {
                     launchJd(id, path, params, done);
@@ -227,6 +252,35 @@ void DownloadManager::dropStaging(qint64 id) {
     const auto& path = tasks_[id].engineDestination;
     if (!path.isEmpty() && QFileInfo(path).isDir())
         removeStaging(path);
+}
+
+bool DownloadManager::stagingInUse(const QString& destination) const {
+    if (destination.isEmpty()) {
+        return false;
+    }
+    const auto target = QDir::cleanPath(QDir::fromNativeSeparators(destination));
+    const auto matches = [&target](const QString& other) {
+        return !other.isEmpty() && QDir::cleanPath(QDir::fromNativeSeparators(other))
+                                           .compare(target, util::kPathCase) == 0;
+    };
+    for (const auto& task : std::as_const(tasks_)) {
+        if (task.state != TaskState::Completed && task.state != TaskState::Cancelled &&
+            matches(task.engineDestination)) {
+            return true;
+        }
+    }
+    for (const auto& entry : std::as_const(pending_jd_cancels_)) {
+        if (matches(entry.item.engineDestination)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void DownloadManager::dropStagingIfUnused(const QString& destination) {
+    if (!destination.isEmpty() && !stagingInUse(destination) && QFileInfo(destination).isDir()) {
+        removeStaging(destination);
+    }
 }
 
 void DownloadManager::submitJd(qint64 id, const QList<api::ResolvedLink>& links) {
@@ -667,12 +721,30 @@ DownloadManager::PendingJdTarget DownloadManager::targetOf(const Task& task) {
     return {.engine = task.engine, .endpoint = task.engineEndpoint, .device = task.engineDevice};
 }
 
+bool DownloadManager::isValidPendingJdTarget(const PendingJdCancel& item) {
+    if (item.engineJobId <= 0) {
+        return false;
+    }
+    if (item.engine == DownloadEngine::JDownloaderLocal) {
+        return jd::isLocalEndpoint(QUrl(item.engineEndpoint));
+    }
+    if (item.engine == DownloadEngine::JDownloaderCloud) {
+        return !item.engineDevice.isEmpty();
+    }
+    return false;
+}
+
+bool DownloadManager::isExpiredPendingJdCancel(const PendingJdCancel& item, const QDateTime& now) {
+    return item.createdAt.isValid() &&
+           item.createdAt.msecsTo(now) >=
+               std::chrono::duration_cast<std::chrono::milliseconds>(kPendingJdCancelTtl).count();
+}
+
 PendingJdCancel DownloadManager::pendingCancelFrom(const Task& task, const QDateTime& now) const {
     return {.engine = task.engine,
             .engineEndpoint = task.engineEndpoint,
             .engineDevice = task.engineDevice,
             .engineJobId = task.engineJobId,
-            .engineLinkIds = task.engineLinkIds,
             .engineDestination = task.engineDestination,
             .createdAt = now};
 }
@@ -685,11 +757,17 @@ void DownloadManager::retryPendingJdCancels() {
     if (!transfers_enabled_ || stopping_ || pending_jd_cancels_.isEmpty()) {
         return;
     }
+    bool matched = false;
     for (auto& entry : pending_jd_cancels_) {
-        entry.failures = 0;
-        entry.nextAttemptAt = {};
+        if (entry.protocolFailures == 0) {
+            entry.failures = 0;
+            entry.nextAttemptAt = {};
+            matched = true;
+        }
     }
-    drainPendingJdCancels();
+    if (matched) {
+        drainPendingJdCancels();
+    }
 }
 
 void DownloadManager::retryPendingJdCancelsFor(const PendingJdTarget& target) {
@@ -698,7 +776,7 @@ void DownloadManager::retryPendingJdCancelsFor(const PendingJdTarget& target) {
     }
     bool matched = false;
     for (auto& entry : pending_jd_cancels_) {
-        if (targetOf(entry.item) == target) {
+        if (targetOf(entry.item) == target && entry.protocolFailures == 0) {
             entry.failures = 0;
             entry.nextAttemptAt = {};
             matched = true;
@@ -715,9 +793,7 @@ void DownloadManager::deferTargetJdCancels(const PendingJdTarget& target) {
     }
     const auto now = currentUtcTime();
     const auto backoff = [this](int failures) {
-        const qint64 base = std::max<qint64>(1, services_.jdPollInterval.count());
-        const qint64 mult = 1LL << std::clamp(failures - 1, 0, 3);
-        return std::min(base * mult, base * 6);
+        return pendingJdBackoffMs(services_.jdPollInterval, failures);
     };
 
     QueueWrite changes;
@@ -811,6 +887,31 @@ void DownloadManager::drainPendingJdCancels() {
         return;
     }
     const auto now = currentUtcTime();
+    QList<PendingJdKey> drop_keys;
+    QList<PendingJdCancel> drop_items;
+    for (auto it = pending_jd_cancels_.cbegin(); it != pending_jd_cancels_.cend(); ++it) {
+        if (it->busy) {
+            continue;
+        }
+        if (!isValidPendingJdTarget(it->item) || isExpiredPendingJdCancel(it->item, now)) {
+            qWarning("download queue: dropping invalid or expired pending JDownloader cancel "
+                     "for job %lld",
+                     static_cast<long long>(it->item.engineJobId));
+            drop_keys.append(it.key());
+            drop_items.append(it->item);
+        }
+    }
+    if (!drop_keys.isEmpty()) {
+        for (const auto& key : std::as_const(drop_keys)) {
+            pending_jd_cancels_.remove(key);
+        }
+        keep({.removePendingJdCancels = drop_items});
+        if (pending_jd_cancels_.isEmpty()) {
+            jd_cancel_timer_.stop();
+            return;
+        }
+    }
+
     QSet<PendingJdTarget> busy_targets;
     for (const auto& entry : std::as_const(pending_jd_cancels_)) {
         if (entry.busy) {
@@ -840,8 +941,17 @@ void DownloadManager::startPendingJdCancel(const PendingJdKey& key) {
     if (it == pending_jd_cancels_.end() || it->busy || stopping_) {
         return;
     }
-    it->busy = true;
     const auto item = it->item;
+    if (!isValidPendingJdTarget(item) || isExpiredPendingJdCancel(item, currentUtcTime())) {
+        qWarning("download queue: dropping invalid or expired pending JDownloader cancel "
+                 "for job %lld",
+                 static_cast<long long>(item.engineJobId));
+        pending_jd_cancels_.erase(it);
+        keep({.removePendingJdCancels = {item}});
+        drainPendingJdCancels();
+        return;
+    }
+    it->busy = true;
     jd::request(jd_network_, services_.myJDownloader, item.engine, item.engineEndpoint,
                 item.engineDevice, u"/linkgrabberv2/abort"_s, {item.engineJobId}, this,
                 [this, key](const auto& result) {
@@ -849,7 +959,7 @@ void DownloadManager::startPendingJdCancel(const PendingJdKey& key) {
                         return;
                     }
                     if (!result) {
-                        failPendingJdCancel(key, isJdOfflineFailure(result.error()));
+                        failPendingJdCancel(key, result.error());
                         return;
                     }
                     removePendingJdLinks(key, false);
@@ -863,54 +973,54 @@ void DownloadManager::removePendingJdLinks(const PendingJdKey& key, bool collect
     }
     const auto item = it->item;
     const auto prefix = collector ? u"/linkgrabberv2/"_s : u"/downloadsV2/"_s;
-    jd::request(
-        jd_network_, services_.myJDownloader, item.engine, item.engineEndpoint, item.engineDevice,
-        prefix + u"queryLinks"_s,
-        {QJsonObject{{u"jobUUIDs"_s, QJsonArray{item.engineJobId}}, {u"maxResults"_s, -1}}}, this,
-        [this, key, collector, prefix](const auto& result) {
-            if (stopping_ || !pending_jd_cancels_.contains(key)) {
-                return;
-            }
-            if (!result) {
-                failPendingJdCancel(key, isJdOfflineFailure(result.error()));
-                return;
-            }
-            if (!result->isArray()) {
-                failPendingJdCancel(key, false);
-                return;
-            }
-            QList<qint64> owned;
-            for (const auto& entry : result->toArray()) {
-                const auto uuid = entry.toObject().value(u"uuid").toInteger();
-                if (uuid <= 0) {
-                    failPendingJdCancel(key, false);
-                    return;
-                }
-                owned.append(uuid);
-            }
-            const auto next_step = [this, key, collector](const auto& removed) {
-                if (stopping_ || !pending_jd_cancels_.contains(key)) {
-                    return;
-                }
-                if (!removed) {
-                    failPendingJdCancel(key, isJdOfflineFailure(removed.error()));
-                    return;
-                }
-                if (!collector) {
-                    removePendingJdLinks(key, true);
-                    return;
-                }
-                finishPendingJdCancel(key);
-            };
-            if (owned.isEmpty()) {
-                next_step(std::expected<QJsonValue, myjd::Failure>{QJsonValue()});
-                return;
-            }
-            const auto current = pending_jd_cancels_.value(key).item;
-            jd::request(jd_network_, services_.myJDownloader, current.engine,
-                        current.engineEndpoint, current.engineDevice, prefix + u"removeLinks"_s,
-                        {jd::ids(owned), QJsonArray{}}, this, next_step);
-        });
+    jd::request(jd_network_, services_.myJDownloader, item.engine, item.engineEndpoint,
+                item.engineDevice, prefix + u"queryLinks"_s,
+                {QJsonObject{{u"jobUUIDs"_s, QJsonArray{item.engineJobId}}, {u"maxResults"_s, -1}}},
+                this, [this, key, collector, prefix](const auto& result) {
+                    if (stopping_ || !pending_jd_cancels_.contains(key)) {
+                        return;
+                    }
+                    if (!result) {
+                        failPendingJdCancel(key, result.error());
+                        return;
+                    }
+                    if (!result->isArray()) {
+                        failPendingJdCancel(key, myjd::Failure::Protocol);
+                        return;
+                    }
+                    QList<qint64> owned;
+                    for (const auto& entry : result->toArray()) {
+                        const auto uuid = entry.toObject().value(u"uuid").toInteger();
+                        if (uuid <= 0) {
+                            failPendingJdCancel(key, myjd::Failure::Protocol);
+                            return;
+                        }
+                        owned.append(uuid);
+                    }
+                    const auto next_step = [this, key, collector](const auto& removed) {
+                        if (stopping_ || !pending_jd_cancels_.contains(key)) {
+                            return;
+                        }
+                        if (!removed) {
+                            failPendingJdCancel(key, removed.error());
+                            return;
+                        }
+                        if (!collector) {
+                            removePendingJdLinks(key, true);
+                            return;
+                        }
+                        finishPendingJdCancel(key);
+                    };
+                    if (owned.isEmpty()) {
+                        next_step(std::expected<QJsonValue, myjd::Failure>{QJsonValue()});
+                        return;
+                    }
+                    const auto current = pending_jd_cancels_.value(key).item;
+                    jd::request(jd_network_, services_.myJDownloader, current.engine,
+                                current.engineEndpoint, current.engineDevice,
+                                prefix + u"removeLinks"_s, {jd::ids(owned), QJsonArray{}}, this,
+                                next_step);
+                });
 }
 
 void DownloadManager::finishPendingJdCancel(const PendingJdKey& key) {
@@ -920,33 +1030,43 @@ void DownloadManager::finishPendingJdCancel(const PendingJdKey& key) {
     }
     const auto item = it->item;
     pending_jd_cancels_.erase(it);
-    if (!item.engineDestination.isEmpty() && QFileInfo(item.engineDestination).isDir()) {
-        removeStaging(item.engineDestination);
-    }
+    dropStagingIfUnused(item.engineDestination);
     keep({.removePendingJdCancels = {item}});
     drainPendingJdCancels();
 }
 
-void DownloadManager::failPendingJdCancel(const PendingJdKey& key, bool offline) {
+void DownloadManager::failPendingJdCancel(const PendingJdKey& key, myjd::Failure failure) {
     const auto it = pending_jd_cancels_.find(key);
     if (it == pending_jd_cancels_.end()) {
         return;
     }
     it->busy = false;
-    if (offline) {
+    if (isJdOfflineFailure(failure)) {
+        it->protocolFailures = 0;
         deferTargetJdCancels(targetOf(it->item));
         return;
     }
-    const auto now = currentUtcTime();
-    const qint64 base = std::max<qint64>(1, services_.jdPollInterval.count());
-    ++it->failures;
-    const qint64 mult = 1LL << std::clamp(it->failures - 1, 0, 3);
-    it->nextAttemptAt = now.addMSecs(std::min(base * mult, base * 6));
-    const bool notify = std::exchange(it->notifyIfOffline, false);
-    schedulePendingJdCancels();
-    if (notify) {
-        emit jdCancelDeferred();
+    // JDownloader is reachable (Busy or Protocol error): never emit an offline-reconnect toast.
+    it->notifyIfOffline = false;
+    if (failure == myjd::Failure::Protocol) {
+        ++it->protocolFailures;
+        if (it->protocolFailures >= kMaxPendingJdProtocolFailures) {
+            const auto item = it->item;
+            qWarning("download queue: dropping pending JDownloader cancel for job %lld after %d "
+                     "protocol errors",
+                     static_cast<long long>(item.engineJobId), it->protocolFailures);
+            pending_jd_cancels_.erase(it);
+            keep({.removePendingJdCancels = {item}});
+            drainPendingJdCancels();
+            return;
+        }
+    } else {
+        it->protocolFailures = 0;
     }
+    ++it->failures;
+    it->nextAttemptAt =
+        currentUtcTime().addMSecs(pendingJdBackoffMs(services_.jdPollInterval, it->failures));
+    schedulePendingJdCancels();
 }
 
 void DownloadManager::schedulePendingJdCancels() {
@@ -961,7 +1081,7 @@ void DownloadManager::schedulePendingJdCancels() {
             continue;
         }
         const qint64 delta = entry.nextAttemptAt.isValid() ? now.msecsTo(entry.nextAttemptAt) : 0;
-        const qint64 clamped = std::clamp<qint64>(delta, 10, 60'000);
+        const qint64 clamped = std::clamp<qint64>(delta, 10, 5 * 60'000);
         if (!earliest_ms || clamped < *earliest_ms) {
             earliest_ms = clamped;
         }

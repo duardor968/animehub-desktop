@@ -197,8 +197,7 @@ private:
         QStringList blockers;
         if (const auto* ic = qmlEngine(window_)->incubationController();
             ic && ic->incubatingObjectCount() > 0) {
-            blockers.append(
-                QStringLiteral("incubating=%1").arg(ic->incubatingObjectCount()));
+            blockers.append(QStringLiteral("incubating=%1").arg(ic->incubatingObjectCount()));
         }
         if (network_) {
             QStringList urls;
@@ -217,8 +216,7 @@ private:
             blockers.append(QStringLiteral("loading=[%1]").arg(items.join(u", ")));
         }
         qWarning("Smoke: still loading (%s)",
-                 qPrintable(blockers.isEmpty() ? QStringLiteral("unknown")
-                                               : blockers.join(u"; ")));
+                 qPrintable(blockers.isEmpty() ? QStringLiteral("unknown") : blockers.join(u"; ")));
     }
     bool loaded(const QDeadlineTimer& deadline) {
         while (!idle()) {

@@ -3,6 +3,7 @@
 
 #include "app_settings.h"
 #include "downloads/myjdownloader.h"
+#include "platform/credentials.h"
 
 #include <QNetworkAccessManager>
 #include <QObject>
@@ -38,6 +39,10 @@ public:
         std::function<QString()> findExecutable;
         std::function<bool(const QString& program)> start;
         std::function<void(const QUrl& url)> openUrl;
+        std::function<bool(const QString& target, const platform::Credential& credential)>
+            storeCredential;
+        std::function<std::optional<platform::Credential>(const QString& target)> readCredential;
+        std::function<void(const QString& target)> removeCredential;
     };
 
     JDownloaderView(AppSettings& settings, downloads::myjd::Client& remote,
@@ -85,6 +90,8 @@ signals:
     void changed();
     // The setup connected JDownloader.
     void connectionReady();
+    // MyJDownloader signed in (at startup or in Ajustes) and sees at least one device.
+    void remoteConnected();
 
 private:
     void refreshDevices();

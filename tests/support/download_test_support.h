@@ -22,6 +22,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
+#include <QUrlQuery>
 #include <QWaitCondition>
 #include <QtEndian>
 
@@ -286,6 +287,182 @@ public:
     }
 };
 
+// Encrypted MyJDownloader stand-in supporting /my/connect, /my/listdevices, /my/disconnect, and
+// multi-job /t_<session>_<device>/* device RPCs for JDownloaderCloud testing.
+class FakeMyJdServer {
+public:
+    downloads::myjd::Secrets secrets = downloads::myjd::Secrets::derive(
+        QStringLiteral("duardo@example.test"), QStringLiteral("clave-prueba"));
+    QString session = QStringLiteral("0011223344556677");
+    QString deviceId = QStringLiteral("dev1");
+    QString deviceName = QStringLiteral("PC de Duardo");
+    bool deviceOffline = false;
+    bool listEmpty = false;
+    qint64 nextJob = 77;
+    QHash<qint64, qint64> jobLinks;
+    QHash<qint64, bool> jobMoved;
+    QHash<qint64, bool> jobFinished;
+    QHash<qint64, QString> jobDestination;
+    QSet<qint64> abortedJobs;
+    QSet<qint64> removedLinks;
+
+    void install(HttpTestServer& server) {
+        server.route("POST", "/my/connect", [this](const HttpTestServer::Request& r) {
+            if (!signedWith(r, secrets.login)) {
+                return HttpTestServer::Response{
+                    .status = 403, .body = "{\"src\":\"MYJD\",\"type\":\"AUTH_FAILED\"}"};
+            }
+            return reply(secrets.login, rid(r),
+                         {{QStringLiteral("sessiontoken"), session},
+                          {QStringLiteral("regaintoken"), QStringLiteral("aa")}});
+        });
+        server.route("POST", "/my/disconnect", [this](const HttpTestServer::Request& r) {
+            return reply(serverToken(), rid(r), {});
+        });
+        server.route("POST", "/my/listdevices", [this](const HttpTestServer::Request& r) {
+            const auto key = serverToken();
+            if (!signedWith(r, key)) {
+                return HttpTestServer::Response{
+                    .status = 403, .body = "{\"src\":\"MYJD\",\"type\":\"AUTH_FAILED\"}"};
+            }
+            QJsonArray list;
+            if (!listEmpty) {
+                list.append(QJsonObject{{QStringLiteral("id"), deviceId},
+                                        {QStringLiteral("name"), deviceName}});
+            }
+            return reply(key, rid(r), {{QStringLiteral("list"), list}});
+        });
+        const auto prefix = "/t_" + session.toLatin1() + "_" + deviceId.toLatin1();
+        const auto deviceRoute = [&](const QByteArray& path,
+                                     std::function<QJsonValue(const QJsonArray&)> handle) {
+            server.route(
+                "POST", prefix + path,
+                [this, handle = std::move(handle)](const HttpTestServer::Request& r) {
+                    if (deviceOffline) {
+                        return HttpTestServer::Response{
+                            .status = 400, .body = "{\"src\":\"MYJD\",\"type\":\"OFFLINE\"}"};
+                    }
+                    const auto key = deviceToken();
+                    const auto plain = downloads::myjd::decrypt(r.body, key);
+                    const auto payload = QJsonDocument::fromJson(plain.value_or("")).object();
+                    const QJsonObject out{
+                        {QStringLiteral("rid"), payload.value(u"rid")},
+                        {QStringLiteral("data"), handle(payload.value(u"params").toArray())}};
+                    return HttpTestServer::Response{
+                        .body = downloads::myjd::encrypt(
+                            QJsonDocument(out).toJson(QJsonDocument::Compact), key)};
+                });
+        };
+        deviceRoute("/linkgrabberv2/addLinks", [this](const QJsonArray& params) -> QJsonValue {
+            const qint64 job = nextJob++;
+            jobLinks.insert(job, job + 11);
+            const auto arg = QJsonDocument::fromJson(params.first().toString().toUtf8()).object();
+            jobDestination.insert(job, arg.value(u"destinationFolder").toString());
+            return QJsonObject{{QStringLiteral("id"), job}};
+        });
+        deviceRoute("/linkgrabberv2/queryLinkCrawlerJobs",
+                    [this](const QJsonArray& params) -> QJsonValue {
+                        const auto arg = params.first().toString();
+                        QJsonArray arr;
+                        for (const auto job : jobLinks.keys()) {
+                            if (arg.contains(QString::number(job))) {
+                                arr.append(QJsonObject{{QStringLiteral("jobId"), job},
+                                                       {QStringLiteral("checking"), false},
+                                                       {QStringLiteral("crawling"), false}});
+                            }
+                        }
+                        return arr;
+                    });
+        deviceRoute("/linkgrabberv2/queryLinks", [this](const QJsonArray& params) -> QJsonValue {
+            const auto arg = params.first().toString();
+            QJsonArray arr;
+            for (auto it = jobLinks.cbegin(); it != jobLinks.cend(); ++it) {
+                if (arg.contains(QString::number(it.key())) && !jobMoved.value(it.key()) &&
+                    !removedLinks.contains(it.value())) {
+                    arr.append(
+                        QJsonObject{{QStringLiteral("uuid"), it.value()},
+                                    {QStringLiteral("name"), QStringLiteral("ep.mp4")},
+                                    {QStringLiteral("availability"), QStringLiteral("ONLINE")},
+                                    {QStringLiteral("bytesTotal"), 8}});
+                }
+            }
+            return arr;
+        });
+        deviceRoute("/linkgrabberv2/moveToDownloadlist",
+                    [this](const QJsonArray& params) -> QJsonValue {
+                        const auto arg = params.first().toString();
+                        for (auto it = jobLinks.cbegin(); it != jobLinks.cend(); ++it) {
+                            if (arg.contains(QString::number(it.value()))) {
+                                jobMoved.insert(it.key(), true);
+                            }
+                        }
+                        return QJsonValue::Null;
+                    });
+        deviceRoute("/downloadsV2/forceDownload",
+                    [](const QJsonArray&) -> QJsonValue { return QJsonValue::Null; });
+        deviceRoute("/downloadsV2/queryLinks", [this](const QJsonArray& params) -> QJsonValue {
+            const auto arg = params.first().toString();
+            QJsonArray arr;
+            for (auto it = jobLinks.cbegin(); it != jobLinks.cend(); ++it) {
+                if (arg.contains(QString::number(it.key())) && jobMoved.value(it.key()) &&
+                    !removedLinks.contains(it.value())) {
+                    const bool done = jobFinished.value(it.key());
+                    arr.append(QJsonObject{{QStringLiteral("uuid"), it.value()},
+                                           {QStringLiteral("name"), QStringLiteral("ep.mp4")},
+                                           {QStringLiteral("finished"), done},
+                                           {QStringLiteral("running"), !done},
+                                           {QStringLiteral("bytesLoaded"), done ? 8 : 2},
+                                           {QStringLiteral("bytesTotal"), 8},
+                                           {QStringLiteral("speed"), 0}});
+                }
+            }
+            return arr;
+        });
+        deviceRoute("/linkgrabberv2/abort", [this](const QJsonArray& params) -> QJsonValue {
+            abortedJobs.insert(params.first().toString().toLongLong());
+            return true;
+        });
+        for (const auto& path :
+             {QByteArray("/linkgrabberv2/removeLinks"), QByteArray("/downloadsV2/removeLinks")}) {
+            deviceRoute(path, [this](const QJsonArray& params) -> QJsonValue {
+                const auto arg = params.first().toString();
+                for (const auto uuid : jobLinks.values()) {
+                    if (arg.contains(QString::number(uuid))) {
+                        removedLinks.insert(uuid);
+                    }
+                }
+                return QJsonValue::Null;
+            });
+        }
+    }
+
+private:
+    [[nodiscard]] QByteArray serverToken() const {
+        return downloads::myjd::updateToken(secrets.login, session);
+    }
+    [[nodiscard]] QByteArray deviceToken() const {
+        return downloads::myjd::updateToken(secrets.device, session);
+    }
+    static qint64 rid(const HttpTestServer::Request& r) {
+        return QUrlQuery(QString::fromLatin1(r.query))
+            .queryItemValue(QStringLiteral("rid"))
+            .toLongLong();
+    }
+    static bool signedWith(const HttpTestServer::Request& r, const QByteArray& key) {
+        const auto at = r.query.lastIndexOf("&signature=");
+        if (at < 0) {
+            return false;
+        }
+        const auto signed_part = r.path + '?' + r.query.left(at);
+        return downloads::myjd::sign(key, signed_part).toLatin1() == r.query.mid(at + 11);
+    }
+    static HttpTestServer::Response reply(const QByteArray& key, qint64 rid, QJsonObject object) {
+        object.insert(QStringLiteral("rid"), rid);
+        return {.body = downloads::myjd::encrypt(
+                    QJsonDocument(object).toJson(QJsonDocument::Compact), key)};
+    }
+};
+
 // A disk with the downloads at `<root>/disk`, by the folder it is mounted in: another may take its
 // place, or none.
 class FakeDisk {
@@ -450,6 +627,7 @@ struct FakeDownloadFixture {
     downloads::DownloadEngine otherServers = downloads::DownloadEngine::Native;
     QUrl jdEndpoint;
     QString jdDevice;
+    downloads::myjd::Client* myJDownloader = nullptr;
     QList<api::Provider> providers{api::Provider::Mega, api::Provider::Pixeldrain,
                                    api::Provider::Mp4Upload};
     std::function<bool()> launchJd;
@@ -503,6 +681,7 @@ struct FakeDownloadFixture {
         otherServers = downloads::DownloadEngine::Native;
         jdEndpoint = server->url();
         jdDevice.clear();
+        myJDownloader = nullptr;
         providers = {api::Provider::Mega, api::Provider::Pixeldrain, api::Provider::Mp4Upload};
         launchJd = {};
         jdLaunches = 0;
@@ -558,7 +737,7 @@ struct FakeDownloadFixture {
                 *pixeldrain,
                 *repository,
                 *library,
-                nullptr,
+                myJDownloader,
                 [this] {
                     ++jdLaunches;
                     jdLaunchedAt.append(nowUtc ? nowUtc() : QDateTime::currentDateTimeUtc());

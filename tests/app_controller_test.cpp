@@ -290,6 +290,203 @@ private slots:
                  QStringLiteral("Se cancelará también en JDownloader al reconectar"));
         QCOMPARE(notices.first().at(1).toBool(), false);
     }
+
+    // M1: Both JDownloaderView::connectAccount() and JDownloaderView::start() emit
+    // remoteConnected() (without spuriously emitting connectionReady()) so pending Cloud JD
+    // cancels drain immediately even when the saved device already matches.
+    void jdownloaderViewConnectAccountDrainsPendingCloudCancelsImmediately() {
+        testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto stop = qScopeGuard([&f] { f.cleanup(); });
+
+        testing::FakeMyJdServer cloud_server;
+        cloud_server.install(*f.server);
+        downloads::myjd::Client cloud(*f.network, nullptr,
+                                      f.server->url(QString()).adjusted(QUrl::StripTrailingSlash));
+
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        settings.setJdownloader(app::AppSettings::JDownloader::Remote);
+        settings.setJdownloaderDevice(cloud_server.deviceId);
+
+        std::optional<platform::Credential> stored_cred;
+        const auto makeView = [&](app::AppSettings& s, downloads::myjd::Client& c) {
+            return std::make_unique<app::JDownloaderView>(
+                s, c, QStringLiteral("AnimeHub/Test/MyJD"),
+                app::JDownloaderView::System{
+                    .findExecutable = [] { return QString(); },
+                    .start = [](const QString&) { return false; },
+                    .openUrl = [](const QUrl&) {},
+                    .storeCredential =
+                        [&](const QString&, const platform::Credential& cred) {
+                            stored_cred = cred;
+                            return true;
+                        },
+                    .readCredential = [&](const QString&) { return stored_cred; },
+                    .removeCredential = [&](const QString&) { stored_cred.reset(); }});
+        };
+
+        // 1) connectAccount() drains job 77 immediately despite a 60s poll interval.
+        f.downloadEngine = downloads::DownloadEngine::JDownloaderCloud;
+        f.jdDevice = cloud_server.deviceId;
+        f.myJDownloader = &cloud;
+        f.jdPollInterval = std::chrono::seconds(60);
+        const auto staging1 = QDir(f.downloadsDir).filePath(QStringLiteral("Frieren/.jd-cloud-77"));
+        QVERIFY(QDir().mkpath(staging1));
+        QVERIFY(f.repository->write(
+            {.addPendingJdCancels = {{.engine = downloads::DownloadEngine::JDownloaderCloud,
+                                      .engineDevice = cloud_server.deviceId,
+                                      .engineJobId = 77,
+                                      .engineDestination = staging1,
+                                      .createdAt = QDateTime::currentDateTimeUtc()}}}));
+        f.makeManager();
+        QCOMPARE(f.manager->pendingJdCancelCount(), 1);
+        QTest::qWait(50);
+
+        auto view = makeView(settings, cloud);
+        QSignalSpy setup_ready(view.get(), &app::JDownloaderView::connectionReady);
+        QObject::connect(view.get(), &app::JDownloaderView::remoteConnected, f.manager.get(),
+                         &downloads::DownloadManager::retryPendingJdCancels);
+
+        cloud_server.jobLinks.insert(77, 88);
+        cloud_server.jobMoved.insert(77, true);
+        view->connectAccount(QStringLiteral("duardo@example.test"), QStringLiteral("clave-prueba"));
+        QTRY_VERIFY_WITH_TIMEOUT(view->connected() && !view->busy(), 10'000);
+        QTRY_COMPARE_WITH_TIMEOUT(f.manager->pendingJdCancelCount(), 0, 2'000);
+        QVERIFY(cloud_server.abortedJobs.contains(77));
+        QVERIFY(cloud_server.removedLinks.contains(88));
+        QVERIFY(!QFileInfo::exists(staging1));
+        QCOMPARE(setup_ready.size(), 0); // must not pop "JDownloader conectado" or close setup
+        QVERIFY(stored_cred.has_value());
+
+        // 2) Startup auto-login via JDownloaderView::start() also drains job 78 immediately.
+        cloud.disconnectAccount();
+        const auto staging2 = QDir(f.downloadsDir).filePath(QStringLiteral("Frieren/.jd-cloud-78"));
+        QVERIFY(QDir().mkpath(staging2));
+        QVERIFY(f.repository->write(
+            {.addPendingJdCancels = {{.engine = downloads::DownloadEngine::JDownloaderCloud,
+                                      .engineDevice = cloud_server.deviceId,
+                                      .engineJobId = 78,
+                                      .engineDestination = staging2,
+                                      .createdAt = QDateTime::currentDateTimeUtc()}}}));
+        f.restart();
+        QCOMPARE(f.manager->pendingJdCancelCount(), 1);
+        QTest::qWait(50);
+
+        auto startup_view = makeView(settings, cloud);
+        QSignalSpy startup_setup_ready(startup_view.get(), &app::JDownloaderView::connectionReady);
+        QObject::connect(startup_view.get(), &app::JDownloaderView::remoteConnected,
+                         f.manager.get(), &downloads::DownloadManager::retryPendingJdCancels);
+
+        cloud_server.jobLinks.insert(78, 89);
+        cloud_server.jobMoved.insert(78, true);
+        startup_view->start();
+        QTRY_VERIFY_WITH_TIMEOUT(startup_view->connected() && !startup_view->busy(), 10'000);
+        QTRY_COMPARE_WITH_TIMEOUT(f.manager->pendingJdCancelCount(), 0, 2'000);
+        QVERIFY(cloud_server.abortedJobs.contains(78));
+        QVERIFY(cloud_server.removedLinks.contains(89));
+        QVERIFY(!QFileInfo::exists(staging2));
+        QCOMPARE(startup_setup_ready.size(), 0);
+    }
+
+    // B2: DownloadsView::remove on a disconnected JDownloaderCloud task must emit undoable()
+    // BEFORE DownloadManager::jdCancelDeferred() so the reconnect notice is not overwritten.
+    void downloadsViewRemoveDisconnectedCloudEmitsUndoableBeforeDeferredNotice() {
+        testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto stop = qScopeGuard([&f] { f.cleanup(); });
+
+        testing::FakeMyJdServer cloud_server;
+        cloud_server.install(*f.server);
+        downloads::myjd::Client cloud(*f.network, nullptr,
+                                      f.server->url(QString()).adjusted(QUrl::StripTrailingSlash));
+        bool connected = false;
+        cloud.connectAccount(cloud_server.secrets, this,
+                             [&](const auto& r) { connected = r.has_value(); });
+        QTRY_VERIFY_WITH_TIMEOUT(connected, 10'000);
+
+        f.downloadEngine = downloads::DownloadEngine::JDownloaderCloud;
+        f.jdDevice = cloud_server.deviceId;
+        f.myJDownloader = &cloud;
+        f.jdPollInterval = std::chrono::seconds(5);
+        f.resolveTo(testing::resolution(
+            {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1")}}));
+        f.makeManager();
+
+        const auto id =
+            *f.manager->enqueue(testing::kFrieren, 1, testing::titleOf(testing::kFrieren),
+                                downloads::TaskOrigin::Manual);
+        QTRY_VERIFY_WITH_TIMEOUT(f.taskOf(id)->enginePhase == u"transferring", 10'000);
+
+        cloud.disconnectAccount();
+        QVERIFY(!cloud.isConnected());
+
+        library::LibraryService service(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        app::DownloadsView view(*f.manager, service, player, settings);
+
+        QStringList events;
+        QObject::connect(&view, &app::DownloadsView::undoable, this,
+                         [&](const QString&) { events.append(QStringLiteral("undoable")); });
+        QObject::connect(f.manager.get(), &downloads::DownloadManager::jdCancelDeferred, this,
+                         [&] { events.append(QStringLiteral("jd-deferred")); });
+
+        view.cancelEpisodes({id});
+        QTRY_VERIFY_WITH_TIMEOUT(events.contains(QStringLiteral("jd-deferred")), 10'000);
+        QCOMPARE(events, (QStringList{QStringLiteral("undoable"), QStringLiteral("jd-deferred")}));
+        QCOMPARE(f.manager->pendingJdCancelCount(), 1);
+    }
+
+    // M1 (AppController wiring): emitting JDownloaderView::remoteConnected() triggers
+    // DownloadManager::retryPendingJdCancels() immediately without waiting for the 5s backoff.
+    void appControllerWiresRemoteConnectedToRetryPendingJdCancels() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto closed = testing::closedPort();
+        QVERIFY(closed.isValid());
+        const auto port = static_cast<quint16>(closed.port());
+        app::AppPaths paths;
+        paths.data = root.path();
+        paths.downloads = root.filePath(QStringLiteral("downloads"));
+        paths.apiBase = QUrl(QStringLiteral("http://127.0.0.1:1/"));
+        paths.isolated = true;
+        paths.transfers = true;
+        paths.smoke = true;
+        paths.detectJDownloader = false;
+        const auto db_path = root.filePath(QStringLiteral("library.sqlite3"));
+        {
+            const auto database = storage::Database::open(db_path);
+            QVERIFY(database);
+            QVERIFY((*database)->run(
+                QStringLiteral("INSERT INTO jd_pending_cancel (engine, engine_endpoint, "
+                               "engine_device, engine_job_id, engine_destination, created_at) "
+                               "VALUES ('jd_local', ?, '', 77, '', ?)"),
+                {closed.toString(), QDateTime::currentDateTimeUtc().toMSecsSinceEpoch()}));
+        }
+
+        app::AppController controller(paths);
+        QVERIFY2(controller.ready(), qPrintable(controller.problem()));
+        controller.start();
+        QTest::qWait(120); // boot attempt fails against closed port and enters 5s backoff
+
+        HttpTestServer jd_server;
+        jd_server.route("GET", "/linkgrabberv2/abort", [](const auto&) {
+            return HttpTestServer::Response{.body = "{\"data\":true}"};
+        });
+        jd_server.route("GET", "/downloadsV2/queryLinks", [](const auto&) {
+            return HttpTestServer::Response{.body = "{\"data\":[]}"};
+        });
+        jd_server.route("GET", "/linkgrabberv2/queryLinks", [](const auto&) {
+            return HttpTestServer::Response{.body = "{\"data\":[]}"};
+        });
+        QVERIFY(jd_server.listen(port));
+
+        QVERIFY(QMetaObject::invokeMethod(controller.jdownloader(), "remoteConnected"));
+        QTRY_COMPARE_WITH_TIMEOUT(jd_server.count("/linkgrabberv2/abort"), 1, 1'500);
+        QTRY_COMPARE_WITH_TIMEOUT(jd_server.count("/linkgrabberv2/queryLinks"), 1, 1'500);
+    }
 };
 
 QTEST_MAIN(AppControllerTest)

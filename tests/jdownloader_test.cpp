@@ -1,8 +1,11 @@
+#include "download_test_support.h"
 #include "downloads/jdownloader.h"
 #include "folder_link.h"
 #include "http_test_server.h"
+#include <QCoreApplication>
 #include <QFile>
 #include <QJsonDocument>
+#include <QNetworkReply>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -61,12 +64,74 @@ private slots:
         task.engine = DownloadEngine::JDownloaderLocal;
         task.engineEndpoint = QStringLiteral("http://192.0.2.1:3128");
         bool done = false;
+        std::optional<myjd::Failure> failure;
         jd::request(network, nullptr, task, QStringLiteral("/linkgrabberv2/addLinks"), {}, this,
                     [&](const auto& result) {
                         done = true;
                         QVERIFY(!result);
+                        failure = result.error();
                     });
+        QVERIFY(network.findChildren<QNetworkReply*>().isEmpty());
+        QVERIFY(!done); // asynchronous even on immediate validation failure
+        QCoreApplication::processEvents();
         QVERIFY(done);
+        QCOMPARE(failure, std::optional{myjd::Failure::Protocol});
+
+        // Disconnected Cloud client also delivers WrongCredentials asynchronously.
+        Task cloud_task;
+        cloud_task.engine = DownloadEngine::JDownloaderCloud;
+        cloud_task.engineDevice = QStringLiteral("dev1");
+        done = false;
+        failure.reset();
+        jd::request(network, nullptr, cloud_task, QStringLiteral("/linkgrabberv2/abort"), {77},
+                    this, [&](const auto& result) {
+                        done = true;
+                        QVERIFY(!result);
+                        failure = result.error();
+                    });
+        QVERIFY(!done);
+        QCoreApplication::processEvents();
+        QVERIFY(done);
+        QCOMPARE(failure, std::optional{myjd::Failure::WrongCredentials});
+    }
+
+    void classifiesLocalHttpStatusSeparatelyFromOfflineTransport() {
+        HttpTestServer server;
+        QVERIFY(server.listen());
+        int status = 503;
+        server.route("GET", "/linkgrabberv2/abort",
+                     [&status](const auto&) { return HttpTestServer::Response{.status = status}; });
+        QNetworkAccessManager network;
+        Task task;
+        task.engine = DownloadEngine::JDownloaderLocal;
+        task.engineEndpoint = server.url().toString();
+
+        const auto expectFailure = [&](const QUrl& endpoint, myjd::Failure expected) {
+            task.engineEndpoint = endpoint.toString();
+            std::optional<myjd::Failure> err;
+            jd::request(network, nullptr, task, QStringLiteral("/linkgrabberv2/abort"), {77}, this,
+                        [&](const auto& result) {
+                            QVERIFY(!result);
+                            err = result.error();
+                        });
+            QTRY_VERIFY(err.has_value());
+            QCOMPARE(*err, expected);
+        };
+
+        status = 503;
+        expectFailure(server.url(), myjd::Failure::Busy);
+        status = 429;
+        expectFailure(server.url(), myjd::Failure::Busy);
+        status = 400;
+        expectFailure(server.url(), myjd::Failure::Protocol);
+        status = 404;
+        expectFailure(server.url(), myjd::Failure::Protocol);
+        status = 500;
+        expectFailure(server.url(), myjd::Failure::Protocol);
+
+        const auto closed = animehub::testing::closedPort();
+        QVERIFY(closed.isValid());
+        expectFailure(closed, myjd::Failure::DeviceOffline);
     }
 
     void mediaMustExistBeNonemptyAndHavePlayableExtension() {
