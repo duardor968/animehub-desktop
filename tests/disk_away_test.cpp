@@ -183,8 +183,10 @@ struct App {
         const auto* found = row(downloads.current(), slug);
         return found && !found->problems.isEmpty() ? found->problems.first().actionText : QString();
     }
-    // What the last thing done says.
+    // What the last thing done says. Each call starts a fresh UI turn so DiskRequests resets its
+    // per-tick patience budget between consecutive actions on a loaded runner.
     template <class Do> QString says(Do what) {
+        QCoreApplication::processEvents();
         said.clear();
         what();
         return said.isEmpty() ? QString() : said.last();
@@ -1621,8 +1623,11 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(pathOf(kDandadan, 1)), FileState::Here,
                                   kDownloadTestTimeout);
         QTRY_COMPARE(app_->downloads.files(kDandadan, 0).size(), 1);
+        QCoreApplication::processEvents();
         page.play(1);
+        QCoreApplication::processEvents();
         page.showFile(1);
+        QCoreApplication::processEvents();
         app_->downloads.showFile(id);
         QCOMPARE(app_->played, QStringList{pathOf(kDandadan, 1)});
         QCOMPARE(app_->shown, (QStringList{pathOf(kDandadan, 1), pathOf(kDandadan, 1)}));
@@ -1887,6 +1892,7 @@ private slots:
         }
         disk_->unplug(u"another disk"_s);
         QSignalSpy told(&undos, &library::WaitingUndos::lastChanged);
+        QCoreApplication::processEvents();
         app_->pages[kDandadan]->undo();
         QCOMPARE(told.size(), 1);
         QCOMPARE(undos.last()->count, 1);
@@ -1895,6 +1901,7 @@ private slots:
         QVERIFY(single.contains(u"Se deshará al volver el suyo · "_s));
         QVERIFY(!single.contains(u':'));
         QVERIFY(!single.contains(u"más en espera"_s));
+        QCoreApplication::processEvents();
         app_->pages[kBebop]->undo();
         QCOMPARE(told.size(), 2); // count changed 1 -> 2 even with the same text
         QCOMPARE(undos.last()->count, 2);
